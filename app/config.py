@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -47,21 +49,33 @@ class BotConfig:
     symbol: str = "XAU/USD"
     candle_interval: str = "10min"
     check_interval_seconds: int = 600
-    candle_outputsize: int = 60
+    candle_outputsize: int = 200
     ema_fast_period: int = 9
     ema_slow_period: int = 21
+    ema_trend_period: int = 50
     rsi_period: int = 14
-    rsi_buy_min: float = 50.0
+    rsi_buy_min: float = 52.0
     rsi_overbought: float = 70.0
     rsi_oversold: float = 30.0
-    rsi_sell_max: float = 50.0
+    rsi_sell_max: float = 48.0
+    adx_period: int = 14
+    adx_min: float = 18.0
+    macd_fast_period: int = 12
+    macd_slow_period: int = 26
+    macd_signal_period: int = 9
+    min_confidence: int = 75
     atr_period: int = 14
-    atr_sl_multiplier: float = 1.5
-    atr_tp_multiplier: float = 2.5
+    atr_sl_multiplier: float = 1.6
+    atr_tp1_multiplier: float = 0.75
+    atr_tp2_multiplier: float = 1.8
     send_startup_message: bool = True
     enable_telegram_commands: bool = True
     log_level: str = "INFO"
     signal_cache_ttl_seconds: int = 45
+    enable_web_portal: bool = False
+    web_host: str = "127.0.0.1"
+    web_port: int = 8080
+    connections_file: str = "data/connected_bots.json"
 
 
 def _parse_int(name: str, default: int) -> int:
@@ -102,9 +116,28 @@ def _is_missing_or_placeholder(value: str) -> bool:
     return value.strip() in PLACEHOLDER_VALUES
 
 
+def _has_saved_connections(connections_file: str) -> bool:
+    path = Path(connections_file)
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, list):
+        return False
+    return any(
+        isinstance(item, dict)
+        and str(item.get("bot_token", "")).strip()
+        and str(item.get("chat_id", "")).strip()
+        for item in data
+    )
+
+
 def load_config(
     env_file: str | None = None,
     require_telegram: bool = True,
+    require_twelvedata: bool = True,
 ) -> BotConfig:
     """Load and validate bot configuration from environment variables and optional .env file."""
     if env_file is not None:
@@ -112,41 +145,89 @@ def load_config(
     else:
         load_dotenv(override=False)
 
-    twelve_data_api_key = os.getenv("TWELVE_DATA_API_KEY", "").strip()
-    telegram_bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    telegram_chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    raw_td_key = os.getenv("TWELVE_DATA_API_KEY", "").strip()
+    raw_tg_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    raw_tg_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
+    twelve_data_api_key = "" if _is_missing_or_placeholder(raw_td_key) else raw_td_key
+    telegram_bot_token = "" if _is_missing_or_placeholder(raw_tg_token) else raw_tg_token
+    telegram_chat_id = "" if _is_missing_or_placeholder(raw_tg_chat) else raw_tg_chat
+
+    connections_file = (
+        os.getenv("CONNECTIONS_FILE", "data/connected_bots.json").strip()
+        or "data/connected_bots.json"
+    )
+
+    raw_enable_web = os.getenv("ENABLE_WEB_PORTAL")
+    if raw_enable_web is None or raw_enable_web.strip() == "":
+        enable_web_portal = bool(os.getenv("PORT", "").strip())
+    else:
+        enable_web_portal = _parse_bool("ENABLE_WEB_PORTAL", False)
+
+    web_host = os.getenv("WEB_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    raw_web_port = os.getenv("WEB_PORT")
+    if raw_web_port is None or raw_web_port.strip() == "":
+        raw_port = os.getenv("PORT", "").strip()
+        if raw_port:
+            try:
+                web_port = int(raw_port)
+            except ValueError as exc:
+                raise ConfigError(f"PORT must be an integer, got {raw_port!r}.") from exc
+        else:
+            web_port = 8080
+    else:
+        web_port = _parse_int("WEB_PORT", 8080)
+
+    has_connections = _has_saved_connections(connections_file)
 
     missing: list[str] = []
-    if _is_missing_or_placeholder(twelve_data_api_key):
+    if require_twelvedata and not twelve_data_api_key:
         missing.append("TWELVE_DATA_API_KEY")
-    if require_telegram:
-        if _is_missing_or_placeholder(telegram_bot_token):
+    if require_telegram and not enable_web_portal and not has_connections:
+        if not telegram_bot_token:
             missing.append("TELEGRAM_BOT_TOKEN")
-        if _is_missing_or_placeholder(telegram_chat_id):
+        if not telegram_chat_id:
             missing.append("TELEGRAM_CHAT_ID")
 
     if missing:
         raise ConfigError(
             "Missing or placeholder required environment variable(s): "
             + ", ".join(missing)
-            + ". Copy .env.example to .env and fill in real values."
+            + ". Run `python main.py --setup` or `python main.py --web` for step-by-step setup."
         )
 
     symbol = os.getenv("SYMBOL", "XAU/USD").strip() or "XAU/USD"
     candle_interval = os.getenv("CANDLE_INTERVAL", "10min").strip() or "10min"
     check_interval_seconds = _parse_int("CHECK_INTERVAL_SECONDS", 600)
-    candle_outputsize = _parse_int("CANDLE_OUTPUTSIZE", 60)
+    candle_outputsize = _parse_int("CANDLE_OUTPUTSIZE", 200)
 
     ema_fast_period = _parse_int("EMA_FAST_PERIOD", 9)
     ema_slow_period = _parse_int("EMA_SLOW_PERIOD", 21)
+    ema_trend_period = _parse_int("EMA_TREND_PERIOD", 50)
     rsi_period = _parse_int("RSI_PERIOD", 14)
-    rsi_buy_min = _parse_float("RSI_BUY_MIN", 50.0)
+    rsi_buy_min = _parse_float("RSI_BUY_MIN", 52.0)
     rsi_overbought = _parse_float("RSI_OVERBOUGHT", 70.0)
     rsi_oversold = _parse_float("RSI_OVERSOLD", 30.0)
-    rsi_sell_max = _parse_float("RSI_SELL_MAX", 50.0)
+    rsi_sell_max = _parse_float("RSI_SELL_MAX", 48.0)
+    adx_period = _parse_int("ADX_PERIOD", 14)
+    adx_min = _parse_float("ADX_MIN", 18.0)
+    macd_fast_period = _parse_int("MACD_FAST_PERIOD", 12)
+    macd_slow_period = _parse_int("MACD_SLOW_PERIOD", 26)
+    macd_signal_period = _parse_int("MACD_SIGNAL_PERIOD", 9)
+    min_confidence = _parse_int("MIN_CONFIDENCE", 75)
     atr_period = _parse_int("ATR_PERIOD", 14)
-    atr_sl_multiplier = _parse_float("ATR_SL_MULTIPLIER", 1.5)
-    atr_tp_multiplier = _parse_float("ATR_TP_MULTIPLIER", 2.5)
+    atr_sl_multiplier = _parse_float("ATR_SL_MULTIPLIER", 1.6)
+    atr_tp1_multiplier = _parse_float("ATR_TP1_MULTIPLIER", 0.75)
+
+    raw_tp2 = os.getenv("ATR_TP2_MULTIPLIER")
+    if raw_tp2 is None or raw_tp2.strip() == "":
+        raw_legacy_tp = os.getenv("ATR_TP_MULTIPLIER")
+        if raw_legacy_tp is not None and raw_legacy_tp.strip() != "":
+            atr_tp2_multiplier = _parse_float("ATR_TP_MULTIPLIER", 1.8)
+        else:
+            atr_tp2_multiplier = 1.8
+    else:
+        atr_tp2_multiplier = _parse_float("ATR_TP2_MULTIPLIER", 1.8)
 
     send_startup_message = _parse_bool("SEND_STARTUP_MESSAGE", True)
     enable_telegram_commands = _parse_bool("ENABLE_TELEGRAM_COMMANDS", True)
@@ -170,8 +251,30 @@ def load_config(
             "EMA_SLOW_PERIOD must be greater than EMA_FAST_PERIOD "
             f"({ema_slow_period} <= {ema_fast_period})."
         )
+    if ema_trend_period <= ema_slow_period:
+        raise ConfigError(
+            "EMA_TREND_PERIOD must be greater than EMA_SLOW_PERIOD "
+            f"({ema_trend_period} <= {ema_slow_period})."
+        )
     if rsi_period < 2:
         raise ConfigError(f"RSI_PERIOD must be at least 2, got {rsi_period}.")
+    if adx_period < 2:
+        raise ConfigError(f"ADX_PERIOD must be at least 2, got {adx_period}.")
+    if not (0.0 <= adx_min <= 60.0):
+        raise ConfigError(f"ADX_MIN must be between 0 and 60, got {adx_min}.")
+    if macd_fast_period < 2:
+        raise ConfigError(f"MACD_FAST_PERIOD must be at least 2, got {macd_fast_period}.")
+    if macd_slow_period <= macd_fast_period:
+        raise ConfigError(
+            "MACD_SLOW_PERIOD must be greater than MACD_FAST_PERIOD "
+            f"({macd_slow_period} <= {macd_fast_period})."
+        )
+    if macd_signal_period < 2:
+        raise ConfigError(f"MACD_SIGNAL_PERIOD must be at least 2, got {macd_signal_period}.")
+    if not (1 <= min_confidence <= 100):
+        raise ConfigError(
+            f"MIN_CONFIDENCE must be between 1 and 100, got {min_confidence}."
+        )
     if atr_period < 2:
         raise ConfigError(f"ATR_PERIOD must be at least 2, got {atr_period}.")
     if not (
@@ -186,12 +289,28 @@ def load_config(
         raise ConfigError(
             f"ATR_SL_MULTIPLIER must be > 0, got {atr_sl_multiplier}."
         )
-    if atr_tp_multiplier <= 0:
+    if atr_tp1_multiplier <= 0:
         raise ConfigError(
-            f"ATR_TP_MULTIPLIER must be > 0, got {atr_tp_multiplier}."
+            f"ATR_TP1_MULTIPLIER must be > 0, got {atr_tp1_multiplier}."
         )
+    if atr_tp2_multiplier <= atr_tp1_multiplier:
+        raise ConfigError(
+            "ATR_TP2_MULTIPLIER must be greater than ATR_TP1_MULTIPLIER "
+            f"({atr_tp2_multiplier} <= {atr_tp1_multiplier})."
+        )
+    if not (1 <= web_port <= 65535):
+        raise ConfigError(f"WEB_PORT must be between 1 and 65535, got {web_port}.")
 
-    min_outputsize = max(ema_slow_period, rsi_period, atr_period) + 10
+    min_outputsize = (
+        max(
+            ema_trend_period,
+            macd_slow_period + macd_signal_period,
+            adx_period * 2 + 1,
+            rsi_period,
+            atr_period,
+        )
+        + 5
+    )
     if candle_outputsize < min_outputsize:
         raise ConfigError(
             f"CANDLE_OUTPUTSIZE must be at least {min_outputsize} for the configured "
@@ -215,15 +334,27 @@ def load_config(
         candle_outputsize=candle_outputsize,
         ema_fast_period=ema_fast_period,
         ema_slow_period=ema_slow_period,
+        ema_trend_period=ema_trend_period,
         rsi_period=rsi_period,
         rsi_buy_min=rsi_buy_min,
         rsi_overbought=rsi_overbought,
         rsi_oversold=rsi_oversold,
         rsi_sell_max=rsi_sell_max,
+        adx_period=adx_period,
+        adx_min=adx_min,
+        macd_fast_period=macd_fast_period,
+        macd_slow_period=macd_slow_period,
+        macd_signal_period=macd_signal_period,
+        min_confidence=min_confidence,
         atr_period=atr_period,
         atr_sl_multiplier=atr_sl_multiplier,
-        atr_tp_multiplier=atr_tp_multiplier,
+        atr_tp1_multiplier=atr_tp1_multiplier,
+        atr_tp2_multiplier=atr_tp2_multiplier,
         send_startup_message=send_startup_message,
         enable_telegram_commands=enable_telegram_commands,
         log_level=log_level,
+        enable_web_portal=enable_web_portal,
+        web_host=web_host,
+        web_port=web_port,
+        connections_file=connections_file,
     )

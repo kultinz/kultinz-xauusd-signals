@@ -10,4 +10,6 @@ venv/
 .pytest_cache/
 .coverage
 *.log
+data/
+connected_bots.json
 .DS_Store

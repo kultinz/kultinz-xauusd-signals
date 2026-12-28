@@ -1,118 +1,143 @@
 # kultinz-xauusd-signals
 
-A lightweight Telegram alert bot for **XAU/USD (Gold)** signals powered by the **Twelve Data API**.
+A lightweight, beginner-friendly Telegram alert bot for **XAU/USD (Gold)** signals powered by the **Twelve Data API**.
 
-> **Disclaimer:** This is an alert-only project. It does **not** place trades, execute orders, or provide financial advice.
+> **Honest Disclaimer:** This is an **alert-only** project. It does **not** place trades, execute orders, or guarantee future profits. No trading strategy can guarantee an 80–90% win rate in every market condition. This bot uses strict multi-indicator confluence filters plus a conservative `TP1` target (and a live walk-forward historical win-rate checker) to prioritize higher-probability setups.
 
-## Features
+---
 
-- **10-minute XAU/USD candles** built by fetching Twelve Data `5min` UTC bars and resampling into 10-minute UTC OHLC buckets (since Twelve Data has no native `10min` endpoint). Native intervals like `5min`, `15min`, `1h`, and `1day` are also supported.
-- **EMA 9 / EMA 21 + RSI-14 + ATR-14 strategy** with reference Stop-Loss and Take-Profit levels in every actionable alert.
-- **Smart alert deduplication** — sends push alerts only when a new BUY/SELL wave begins (no `HOLD` spam and no repeated alerts inside the same uninterrupted EMA wave).
-- **Interactive Telegram commands** locked to your configured `TELEGRAM_CHAT_ID`.
-- **Lightweight footprint** — uses only `requests`, `python-dotenv`, and the Python standard library, fitting comfortably on `bot-hosting.net`'s 256 MB RAM free tier.
-- **Secret-safe error logging** — redacts API keys and Telegram bot tokens from exception messages.
+## What's New
 
-## Signal Strategy
+- **High-Confluence Strategy (0–100% Score):** Combines **EMA 9 / 21 / 50**, **ADX(14) + DI**, **RSI(14)**, **MACD(12, 26, 9)**, **candle close confirmation**, and **anti-overextension checks**.
+- **Always Provides Stop Loss, TP1 & TP2:** Every signal response (`BUY`, `SELL`, and `HOLD` reference bias) always shows **Entry**, **Stop Loss (`SL`)**, **Take Profit 1 (`TP1` — high-probability scalp target)**, and **Take Profit 2 (`TP2` — runner target)**.
+- **Live Historical Win-Rate Tracker:** Tap **📈 Win Rate** (or `/winrate`) to see walk-forward `TP1` and `TP2` hit rates across the recent 200-candle window.
+- **Zero-Tech Self-Service Onboarding:** Every user can connect **their own Telegram Bot Token + Chat ID** using either:
+  - the **Visual Web Setup Wizard** (`python main.py --web` or double-click launcher), or
+  - the **Guided Terminal Wizard** (`python main.py --setup`),
+  with **Auto-Detect Chat ID**, mistake-proof validation, and a live test message.
+- **Tappable Telegram Menu Buttons:** No slash commands to memorize!
 
-On each check (default: every `600` seconds / 10 minutes), the bot evaluates the latest closed/current candle:
+> **New to Telegram bots?** Read the foolproof [SETUP_GUIDE.md](SETUP_GUIDE.md) for step-by-step instructions with RIGHT vs WRONG examples.
 
-- **BUY:** `EMA 9 > EMA 21`, `price > EMA 9`, and `50 <= RSI(14) < 70`
-  - Reference Stop Loss: `price - 1.5 × ATR(14)`
-  - Reference Take Profit: `price + 2.5 × ATR(14)`
-- **SELL:** `EMA 9 < EMA 21`, `price < EMA 9`, and `30 < RSI(14) <= 50`
-  - Reference Stop Loss: `price + 1.5 × ATR(14)`
-  - Reference Take Profit: `price - 2.5 × ATR(14)`
-- **HOLD:** Any other condition (e.g., overbought/oversold RSI, pullback across EMA 9, or flat EMAs).
+---
 
-When an alert fires for a direction (`BUY` or `SELL`), subsequent checks in the same EMA wave are suppressed until the EMAs cross/reset or flip direction.
+## High-Confluence Signal Strategy
 
-## Telegram Commands
+On each check (default: every `600` seconds / 10-minute UTC candles resampled from Twelve Data `5min` bars), each factor contributes to a **0–100% Confidence Score**:
 
-| Command | Description |
-| --- | --- |
-| `/signal` | Evaluate and reply with the latest signal and indicator snapshot (cached for 45s) |
-| `/price` | Alias for `/signal` |
-| `/status` | Show uptime, pair/timeframe, last check time, last signal, and alerts sent |
-| `/help` | Show available commands and active strategy thresholds |
+| Pillar | Max Points | Purpose |
+| --- | --- | --- |
+| EMA 9 / 21 / 50 Trend Stack | 25 | Trades only with clear multi-timeframe direction |
+| ADX(14) + DI Strength | 20 | Skips choppy, sideways markets (`ADX < 18`) |
+| RSI(14) Sweet Spot | 20 | Avoids chasing overbought (`>= 70`) or oversold (`<= 30`) extremes |
+| MACD (12, 26, 9) Momentum | 15 | Confirms momentum agrees with trend |
+| Candle Close Confirmation | 10 | Confirms buyers/sellers closed strong |
+| Anti-Overextension Check | 10 | Avoids entries stretched `> 1.8× ATR` from EMA 9 |
 
-Commands from any chat ID other than `TELEGRAM_CHAT_ID` are ignored.
+- **BUY / SELL push alert triggers** only when all hard safety gates align AND confidence reaches **`>= 75%`**.
+- **Risk Management Levels (always shown on BUY, SELL, and HOLD reference):**
+  - **Stop Loss (SL):** Structural 5-bar swing high/low + `1.6× ATR` floor (capped at `1.35×` base distance)
+  - **TP1 (Primary Target):** `0.75× ATR` (move SL to Entry / breakeven once hit)
+  - **TP2 (Runner Target):** `1.8× ATR`
+- **No spam:** Automated push alerts trigger once per new signal wave; `HOLD` updates never spam your chat.
 
-## Local Setup
+---
 
-1. Create a Telegram bot with [@BotFather](https://t.me/BotFather) and get your bot token.
-2. Get your `TELEGRAM_CHAT_ID` (for example, message your bot and check `getUpdates`, or use a chat ID bot).
-3. Create a free API key at [Twelve Data](https://twelvedata.com/).
-4. Copy `.env.example` to `.env` and fill in your credentials:
+## Telegram Buttons & Commands
 
-```bash
-cp .env.example .env
-```
+| Button | Command | Action |
+| --- | --- | --- |
+| **📊 Latest Signal** | `/signal` or `/price` | Current price, Confidence %, **SL**, **TP1**, and **TP2** |
+| **📈 Win Rate** | `/winrate` or `/stats` | Walk-forward historical TP1/TP2 win rate |
+| **🔔 Alerts ON/OFF** | `/mute` or `/unmute` | Pause or resume automatic push alerts |
+| **⚙️ Bot Status** | `/status` | Uptime, alert state, last check, and latest signal |
+| **❓ Help & Guide** | `/help` or `/start` | Strategy overview and tappable menu |
 
-5. Create a virtual environment and install dependencies:
+Each connected bot only responds to its own authorized `chat_id`.
+
+---
+
+## Quick Start (Zero Tech Skill)
+
+### 1. Double-Click Launchers
+- **Windows:** Double-click `Start_Bot_Windows.bat`
+- **Mac / Linux:** Double-click `Start_Bot_Mac_Linux.command`
+
+The launcher sets up Python automatically, opens `http://127.0.0.1:8080` in your browser, and guides you through connecting your Bot Token and Chat ID step by step.
+
+### 2. Command-Line Setup (Optional)
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-```
 
-6. Test with a single dry-run (prints to stdout, does not send Telegram messages):
+# Option 1: Visual Web Setup Wizard
+python main.py --web
 
-```bash
+# Option 2: Interactive Terminal Setup Wizard
+python main.py --setup
+
+# Option 3: Classic .env config
+cp .env.example .env
+# edit .env, then test once without sending Telegram messages:
 python main.py --once --dry-run
-```
-
-7. Run the bot continuously:
-
-```bash
 python main.py
-# or
-python app/main.py
 ```
 
 ### CLI Flags
 
-- `--once`: Run a single signal check and exit (sends a Telegram alert only if a new BUY/SELL signal triggers).
-- `--dry-run`: Print the evaluated signal to stdout without requiring Telegram credentials or sending messages.
-- `--env-file PATH`: Load environment variables from a custom `.env` file path.
+- `--web`: Launch the visual step-by-step Web Setup Wizard alongside the signal bot (default `http://127.0.0.1:8080`).
+- `--port PORT`: Override the Web Setup Wizard port.
+- `--setup`: Launch the interactive terminal setup wizard.
+- `--once`: Run a single signal check and exit.
+- `--dry-run`: Print the evaluated signal to stdout without requiring Telegram credentials.
+- `--env-file PATH`: Load environment variables from a custom `.env` file.
+
+---
 
 ## Environment Variables
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `TELEGRAM_BOT_TOKEN` | *(required)* | Bot token from BotFather |
-| `TELEGRAM_CHAT_ID` | *(required)* | Authorized chat/channel ID for alerts and commands |
-| `TWELVE_DATA_API_KEY` | *(required)* | Twelve Data API key |
+| `TWELVE_DATA_API_KEY` | *(required)* | Free API key from [twelvedata.com](https://twelvedata.com/) |
+| `TELEGRAM_BOT_TOKEN` | *(optional with `--web`)* | Single-bot token from `@BotFather` |
+| `TELEGRAM_CHAT_ID` | *(optional with `--web`)* | Single-bot numeric chat/channel ID |
 | `SYMBOL` | `XAU/USD` | Instrument symbol |
 | `CANDLE_INTERVAL` | `10min` | `1min`, `5min`, `10min`, `15min`, `30min`, `45min`, `1h`, `2h`, `4h`, `8h`, `1day`, `1week`, `1month` |
-| `CHECK_INTERVAL_SECONDS` | `600` | Seconds between scheduled signal checks (minimum `10`) |
-| `CANDLE_OUTPUTSIZE` | `60` | Number of target-timeframe candles to evaluate |
-| `EMA_FAST_PERIOD` | `9` | Fast EMA period |
-| `EMA_SLOW_PERIOD` | `21` | Slow EMA period (must be greater than fast EMA) |
+| `CHECK_INTERVAL_SECONDS` | `600` | Seconds between scheduled checks (minimum `10`) |
+| `CANDLE_OUTPUTSIZE` | `200` | Candles fetched per check (also powers `/winrate`) |
+| `EMA_FAST_PERIOD` / `EMA_SLOW_PERIOD` / `EMA_TREND_PERIOD` | `9` / `21` / `50` | EMA trend stack periods |
 | `RSI_PERIOD` | `14` | Wilder RSI period |
-| `RSI_BUY_MIN` | `50` | Minimum RSI required for BUY |
-| `RSI_OVERBOUGHT` | `70` | Upper RSI cap for BUY |
-| `RSI_OVERSOLD` | `30` | Lower RSI floor for SELL |
-| `RSI_SELL_MAX` | `50` | Maximum RSI allowed for SELL |
+| `RSI_BUY_MIN` / `RSI_OVERBOUGHT` | `52` / `70` | Bullish RSI range |
+| `RSI_OVERSOLD` / `RSI_SELL_MAX` | `30` / `48` | Bearish RSI range |
+| `ADX_PERIOD` / `ADX_MIN` | `14` / `18` | ADX trend strength filter |
+| `MACD_FAST_PERIOD` / `MACD_SLOW_PERIOD` / `MACD_SIGNAL_PERIOD` | `12` / `26` / `9` | MACD parameters |
+| `MIN_CONFIDENCE` | `75` | Minimum 0–100% confluence score for push alerts |
 | `ATR_PERIOD` | `14` | Wilder ATR period |
-| `ATR_SL_MULTIPLIER` | `1.5` | ATR multiplier for reference Stop Loss |
-| `ATR_TP_MULTIPLIER` | `2.5` | ATR multiplier for reference Take Profit |
-| `SEND_STARTUP_MESSAGE` | `true` | Send an online message to Telegram when the bot starts |
-| `ENABLE_TELEGRAM_COMMANDS` | `true` | Enable long-polling for `/signal`, `/price`, `/status`, `/help` |
-| `LOG_LEVEL` | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
+| `ATR_SL_MULTIPLIER` | `1.6` | Stop Loss ATR multiplier (paired with 5-bar swing) |
+| `ATR_TP1_MULTIPLIER` | `0.75` | Primary high-probability Take Profit multiplier |
+| `ATR_TP2_MULTIPLIER` | `1.8` | Runner Take Profit multiplier |
+| `SEND_STARTUP_MESSAGE` | `true` | Send online notification on startup |
+| `ENABLE_TELEGRAM_COMMANDS` | `true` | Enable button & command polling |
+| `ENABLE_WEB_PORTAL` | `false` | Auto-enabled when `PORT` env var is set or `--web` is passed |
+| `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `8080` | Web Setup Wizard bind host/port |
+| `CONNECTIONS_FILE` | `data/connected_bots.json` | Local gitignored registry of connected bots |
+| `LOG_LEVEL` | `INFO` | Logging level |
+
+---
 
 ## Deploying on bot-hosting.net
 
 1. Create a Python deployment on [bot-hosting.net](https://bot-hosting.net/).
-2. Upload `main.py`, `requirements.txt`, and the `app/` folder (do **not** upload `.venv/` or `.env`).
-3. Keep the startup file set to **`main.py`** (or set it to `app/main.py` — both work identically).
-4. In the hosting panel's **Environment Variables** section, add:
+2. Upload `main.py`, `requirements.txt`, and the `app/` folder (do **not** upload `.venv/`, `.env`, or `data/`).
+3. Keep startup file set to **`main.py`** (or `app/main.py`).
+4. Add environment variables in the panel:
+   - `TWELVE_DATA_API_KEY`
    - `TELEGRAM_BOT_TOKEN`
    - `TELEGRAM_CHAT_ID`
-   - `TWELVE_DATA_API_KEY`
-   - Any optional overrides from the table above.
-5. Start the deployment. The host automatically installs packages from `requirements.txt` and launches the bot.
+   - *(Optional for multi-user hosting)* Set `ENABLE_WEB_PORTAL=true` and `WEB_HOST=0.0.0.0` so non-technical users can connect their own bots via the browser wizard.
+5. Start the deployment.
 
 ## Running Tests
 

@@ -1,4 +1,4 @@
-"""Minimal Telegram Bot API client with token redaction and long-polling support."""
+"""Minimal Telegram Bot API client with token redaction, menus, and long-polling."""
 
 from __future__ import annotations
 
@@ -7,6 +7,22 @@ from typing import Any
 import requests
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
+
+BTN_LATEST_SIGNAL = "📊 Latest Signal"
+BTN_WIN_RATE = "📈 Win Rate"
+BTN_ALERTS_TOGGLE = "🔔 Alerts ON/OFF"
+BTN_BOT_STATUS = "⚙️ Bot Status"
+BTN_HELP_GUIDE = "❓ Help & Guide"
+
+MAIN_MENU_KEYBOARD: dict[str, Any] = {
+    "keyboard": [
+        [{"text": BTN_LATEST_SIGNAL}, {"text": BTN_WIN_RATE}],
+        [{"text": BTN_ALERTS_TOGGLE}, {"text": BTN_BOT_STATUS}],
+        [{"text": BTN_HELP_GUIDE}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
 
 
 class TelegramError(RuntimeError):
@@ -58,27 +74,38 @@ class TelegramClient:
             data = response.json()
         except ValueError as exc:
             sanitized = _redact_token(str(exc), self._bot_token)
-            raise TelegramError(f"Telegram API {method} returned invalid JSON: {sanitized}") from exc
+            raise TelegramError(
+                f"Telegram API {method} returned invalid JSON: {sanitized}"
+            ) from exc
 
         if not isinstance(data, dict) or not data.get("ok"):
-            description = _redact_token(str(data.get("description", "Unknown error") if isinstance(data, dict) else data), self._bot_token)
+            raw_desc = data.get("description", "Unknown error") if isinstance(data, dict) else data
+            description = _redact_token(str(raw_desc), self._bot_token)
             raise TelegramError(f"Telegram API {method} error: {description}")
 
         return data.get("result")
+
+    def get_me(self) -> dict[str, Any]:
+        """Return metadata about this bot token (id, username, first_name)."""
+        result = self._request("getMe", {})
+        return result if isinstance(result, dict) else {}
 
     def send_message(
         self,
         text: str,
         chat_id: str | None = None,
         parse_mode: str = "HTML",
+        reply_markup: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send a message to the configured Telegram chat."""
-        payload = {
+        payload: dict[str, Any] = {
             "chat_id": self.default_chat_id if chat_id is None else str(chat_id),
             "text": text,
             "parse_mode": parse_mode,
             "disable_web_page_preview": True,
         }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         result = self._request("sendMessage", payload)
         return result if isinstance(result, dict) else {}
 
@@ -90,7 +117,7 @@ class TelegramClient:
         """Fetch incoming bot updates via long-polling."""
         payload: dict[str, Any] = {
             "timeout": timeout,
-            "allowed_updates": ["message", "channel_post"],
+            "allowed_updates": ["message", "edited_message", "channel_post", "my_chat_member"],
         }
         if offset is not None:
             payload["offset"] = offset

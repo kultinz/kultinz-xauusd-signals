@@ -1,10 +1,12 @@
-"""Unit and integration tests for Telegram client, bot runner, and CLI."""
+"""Unit and integration tests for Telegram menus, multi-bot broadcast, and CLI."""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import io
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -13,7 +15,16 @@ import requests
 from app.bot import SignalBotRunner
 from app.config import BotConfig
 from app.main import main
-from app.telegram_bot import TelegramClient, TelegramError
+from app.onboarding import BotConnectionStore, ConnectedBot
+from app.telegram_bot import (
+    BTN_ALERTS_TOGGLE,
+    BTN_BOT_STATUS,
+    BTN_HELP_GUIDE,
+    BTN_LATEST_SIGNAL,
+    BTN_WIN_RATE,
+    TelegramClient,
+    TelegramError,
+)
 from app.twelvedata import Candle
 
 
@@ -26,14 +37,19 @@ def _make_config() -> BotConfig:
     )
 
 
-def _sample_buy_candles() -> list[Candle]:
-    closes = [
-        2600.0, 2602.0, 2599.0, 2601.0, 2603.0, 2600.0, 2602.0, 2604.0, 2601.0, 2603.0,
-        2605.0, 2602.0, 2604.0, 2606.0, 2603.0, 2605.0, 2607.0, 2604.0, 2606.0, 2608.0,
-        2605.0, 2607.0, 2609.0, 2606.0, 2608.0, 2610.0, 2607.0, 2609.0, 2611.0, 2608.0,
-        2610.0, 2612.0, 2613.0, 2611.0, 2614.0,
-    ]
+def _sample_buy_candles(count: int = 80) -> list[Candle]:
     start = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
+    pattern = [2.2, -1.3, 1.8, -1.1, 2.0, -1.2]
+    price = 2600.0
+    closes: list[float] = []
+    for idx in range(count):
+        if idx == 0:
+            closes.append(price)
+        else:
+            price += pattern[idx % len(pattern)]
+            closes.append(round(price, 2))
+    closes[-1] = round(closes[-2] + 2.4, 2)
+
     candles: list[Candle] = []
     for idx, close in enumerate(closes):
         open_price = closes[idx - 1] if idx > 0 else close
@@ -41,8 +57,8 @@ def _sample_buy_candles() -> list[Candle]:
             Candle(
                 timestamp=start + timedelta(minutes=10 * idx),
                 open=open_price,
-                high=max(open_price, close) + 2.0,
-                low=min(open_price, close) - 2.0,
+                high=max(open_price, close) + 1.2,
+                low=min(open_price, close) - 1.2,
                 close=close,
             )
         )
@@ -87,44 +103,52 @@ class TelegramAndBotTests(unittest.TestCase):
         telegram.send_message.assert_not_called()
         market.fetch_candles.assert_not_called()
 
-    def test_command_routing_and_signal_cache_ttl(self) -> None:
+    def test_tappable_menu_buttons_and_cache_ttl(self) -> None:
         market = MagicMock()
         market.fetch_candles.return_value = _sample_buy_candles()
         telegram = MagicMock()
         runner = SignalBotRunner(_make_config(), market, telegram)
 
-        # /help
+        # Help button
         runner.handle_telegram_update(
-            {"update_id": 1, "message": {"chat": {"id": 123456}, "text": "/help"}}
+            {"update_id": 1, "message": {"chat": {"id": 123456}, "text": BTN_HELP_GUIDE}}
         )
-        self.assertIn("/signal", telegram.send_message.call_args.args[0])
+        self.assertIn("Latest Signal", telegram.send_message.call_args.args[0])
 
-        # /status before any check
+        # Status before check
         runner.handle_telegram_update(
-            {"update_id": 2, "message": {"chat": {"id": 123456}, "text": "/status"}}
+            {"update_id": 2, "message": {"chat": {"id": 123456}, "text": BTN_BOT_STATUS}}
         )
         self.assertIn("No check completed yet", telegram.send_message.call_args.args[0])
 
-        # /signal@MyGoldBot fetches candles once
+        # Latest Signal button fetches candles once and includes Confluence, SL, TP1, TP2
         runner.handle_telegram_update(
-            {"update_id": 3, "message": {"chat": {"id": 123456}, "text": "/signal@MyGoldBot"}}
+            {"update_id": 3, "message": {"chat": {"id": 123456}, "text": BTN_LATEST_SIGNAL}}
         )
         self.assertEqual(market.fetch_candles.call_count, 1)
         signal_msg = telegram.send_message.call_args.args[0]
         self.assertIn("Current Signal: BUY", signal_msg)
-        self.assertIn("Ref Stop Loss", signal_msg)
+        self.assertIn("Confluence Confidence", signal_msg)
+        self.assertIn("Stop Loss (SL)", signal_msg)
+        self.assertIn("Take Profit 1 (TP1", signal_msg)
+        self.assertIn("Take Profit 2 (TP2", signal_msg)
 
-        # Immediate /price reuses cached signal inside TTL window
+        # Win Rate button reuses cached stats
         runner.handle_telegram_update(
-            {"update_id": 4, "message": {"chat": {"id": 123456}, "text": "/price"}}
+            {"update_id": 4, "message": {"chat": {"id": 123456}, "text": BTN_WIN_RATE}}
         )
         self.assertEqual(market.fetch_candles.call_count, 1)
+        self.assertIn("Strategy Win Rate", telegram.send_message.call_args.args[0])
 
-        # /status after check reflects latest signal
+        # Alerts ON/OFF toggles state twice
         runner.handle_telegram_update(
-            {"update_id": 5, "message": {"chat": {"id": 123456}, "text": "/status"}}
+            {"update_id": 5, "message": {"chat": {"id": 123456}, "text": BTN_ALERTS_TOGGLE}}
         )
-        self.assertIn("BUY", telegram.send_message.call_args.args[0])
+        self.assertIn("paused", telegram.send_message.call_args.args[0])
+        runner.handle_telegram_update(
+            {"update_id": 6, "message": {"chat": {"id": 123456}, "text": BTN_ALERTS_TOGGLE}}
+        )
+        self.assertIn("enabled", telegram.send_message.call_args.args[0])
 
     def test_scheduled_check_pushes_only_once_per_wave(self) -> None:
         market = MagicMock()
@@ -142,6 +166,32 @@ class TelegramAndBotTests(unittest.TestCase):
         self.assertEqual(runner.alerts_sent, 1)
         self.assertEqual(telegram.send_message.call_count, 1)
 
+    def test_multi_bot_broadcast_isolates_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BotConnectionStore(str(Path(tmpdir) / "bots.json"))
+            store.upsert_bot(ConnectedBot(bot_token="111111:AAA", chat_id="1001", label="Bot1"))
+            store.upsert_bot(ConnectedBot(bot_token="222222:BBB", chat_id="1002", label="Bot2"))
+
+            market = MagicMock()
+            market.fetch_candles.return_value = _sample_buy_candles()
+            config = BotConfig(
+                twelve_data_api_key="td-key",
+                connections_file=str(Path(tmpdir) / "bots.json"),
+            )
+
+            failing_client = MagicMock()
+            failing_client.send_message.side_effect = TelegramError("bot blocked by user")
+            ok_client = MagicMock()
+
+            with patch("app.bot.TelegramClient", side_effect=[failing_client, ok_client]):
+                runner = SignalBotRunner(config=config, market_client=market, connection_store=store)
+                result, alerted = runner.run_scheduled_check()
+
+            self.assertEqual(result.action, "BUY")
+            self.assertTrue(alerted)
+            self.assertEqual(runner.alerts_sent, 1)
+            ok_client.send_message.assert_called_once()
+
     def test_cli_once_dry_run(self) -> None:
         fake_client = MagicMock()
         fake_client.fetch_candles.return_value = _sample_buy_candles()
@@ -157,8 +207,10 @@ class TelegramAndBotTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         output = stdout.getvalue()
         self.assertIn("Signal Check: BUY", output)
-        self.assertIn("XAU/USD (10min)", output)
-        self.assertIn("Ref Take Profit", output)
+        self.assertIn("Confluence Confidence", output)
+        self.assertIn("Stop Loss (SL)", output)
+        self.assertIn("Take Profit 1 (TP1", output)
+        self.assertIn("Take Profit 2 (TP2", output)
 
 
 if __name__ == "__main__":

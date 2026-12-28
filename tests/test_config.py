@@ -22,13 +22,21 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.symbol, "XAU/USD")
         self.assertEqual(config.candle_interval, "10min")
         self.assertEqual(config.check_interval_seconds, 600)
-        self.assertEqual(config.candle_outputsize, 60)
+        self.assertEqual(config.candle_outputsize, 200)
         self.assertEqual(config.ema_fast_period, 9)
         self.assertEqual(config.ema_slow_period, 21)
+        self.assertEqual(config.ema_trend_period, 50)
         self.assertEqual(config.rsi_period, 14)
+        self.assertEqual(config.adx_period, 14)
+        self.assertEqual(config.adx_min, 18.0)
+        self.assertEqual(config.min_confidence, 75)
         self.assertEqual(config.atr_period, 14)
+        self.assertEqual(config.atr_sl_multiplier, 1.6)
+        self.assertEqual(config.atr_tp1_multiplier, 0.75)
+        self.assertEqual(config.atr_tp2_multiplier, 1.8)
         self.assertTrue(config.send_startup_message)
         self.assertTrue(config.enable_telegram_commands)
+        self.assertFalse(config.enable_web_portal)
         self.assertEqual(config.log_level, "INFO")
 
     def test_rejects_placeholder_values(self) -> None:
@@ -36,6 +44,7 @@ class ConfigTests(unittest.TestCase):
             "TWELVE_DATA_API_KEY": "your_twelvedata_api_key_here",
             "TELEGRAM_BOT_TOKEN": "your_telegram_bot_token_here",
             "TELEGRAM_CHAT_ID": "your_telegram_chat_id_here",
+            "CONNECTIONS_FILE": "/tmp/nonexistent_bots_test.json",
         }
         with patch.dict(os.environ, env, clear=True):
             with self.assertRaises(ConfigError) as ctx:
@@ -44,6 +53,19 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("TWELVE_DATA_API_KEY", msg)
         self.assertIn("TELEGRAM_BOT_TOKEN", msg)
         self.assertIn("TELEGRAM_CHAT_ID", msg)
+
+    def test_web_portal_allows_missing_telegram_credentials(self) -> None:
+        env = {
+            "TWELVE_DATA_API_KEY": "real-td-key",
+            "TELEGRAM_BOT_TOKEN": "your_telegram_bot_token_here",
+            "TELEGRAM_CHAT_ID": "your_telegram_chat_id_here",
+            "ENABLE_WEB_PORTAL": "true",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            config = load_config(require_telegram=True)
+        self.assertTrue(config.enable_web_portal)
+        self.assertEqual(config.telegram_bot_token, "")
+        self.assertEqual(config.telegram_chat_id, "")
 
     def test_dry_run_allows_missing_telegram_credentials(self) -> None:
         with patch.dict(os.environ, {"TWELVE_DATA_API_KEY": "real-td-key"}, clear=True):
@@ -64,6 +86,24 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 load_config()
 
+    def test_rejects_invalid_ema_trend_period(self) -> None:
+        env = {**_BASE_ENV, "EMA_TREND_PERIOD": "20"}
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ConfigError):
+                load_config()
+
+    def test_rejects_invalid_tp1_tp2_order(self) -> None:
+        env = {**_BASE_ENV, "ATR_TP1_MULTIPLIER": "2.0", "ATR_TP2_MULTIPLIER": "1.5"}
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ConfigError):
+                load_config()
+
+    def test_legacy_atr_tp_multiplier_fallback(self) -> None:
+        env = {**_BASE_ENV, "ATR_TP_MULTIPLIER": "2.6"}
+        with patch.dict(os.environ, env, clear=True):
+            config = load_config()
+        self.assertEqual(config.atr_tp2_multiplier, 2.6)
+
     def test_rejects_invalid_rsi_thresholds(self) -> None:
         env = {**_BASE_ENV, "RSI_OVERSOLD": "40", "RSI_SELL_MAX": "35"}
         with patch.dict(os.environ, env, clear=True):
@@ -71,7 +111,7 @@ class ConfigTests(unittest.TestCase):
                 load_config()
 
     def test_rejects_insufficient_outputsize(self) -> None:
-        env = {**_BASE_ENV, "CANDLE_OUTPUTSIZE": "25"}
+        env = {**_BASE_ENV, "CANDLE_OUTPUTSIZE": "40"}
         with patch.dict(os.environ, env, clear=True):
             with self.assertRaises(ConfigError):
                 load_config()
