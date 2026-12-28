@@ -5,8 +5,24 @@ from __future__ import annotations
 from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
+
+
+def _build_retry_session() -> requests.Session:
+    session = requests.Session()
+    retry = Retry(
+        total=2,
+        backoff_factor=0.5,
+        status_forcelist=(502, 503, 504),
+        allowed_methods=frozenset({"GET", "POST"}),
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
 
 BTN_LATEST_SIGNAL = "📊 Latest Signal"
 BTN_WIN_RATE = "📈 Win Rate"
@@ -47,7 +63,7 @@ class TelegramClient:
     ) -> None:
         self._bot_token = bot_token
         self.default_chat_id = str(default_chat_id)
-        self._session = session or requests.Session()
+        self._session = session or _build_retry_session()
         self._timeout = timeout
 
     def _url(self, method: str) -> str:

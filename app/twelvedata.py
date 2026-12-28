@@ -8,8 +8,24 @@ from datetime import datetime, timezone
 from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 TWELVE_DATA_TIME_SERIES_URL = "https://api.twelvedata.com/time_series"
+
+
+def _build_retry_session() -> requests.Session:
+    session = requests.Session()
+    retry = Retry(
+        total=2,
+        backoff_factor=0.5,
+        status_forcelist=(502, 503, 504),
+        allowed_methods=frozenset({"GET", "POST"}),
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
 
 
 @dataclass(frozen=True)
@@ -106,7 +122,7 @@ class TwelveDataClient:
         timeout: float = 15.0,
     ) -> None:
         self._api_key = api_key
-        self._session = session or requests.Session()
+        self._session = session or _build_retry_session()
         self._timeout = timeout
 
     def fetch_candles(

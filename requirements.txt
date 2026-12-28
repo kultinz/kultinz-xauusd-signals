@@ -1,2 +1,19 @@
-requests==2.32.3
-python-dotenv==1.0.1
+# =============================================================================
+# XAU/USD Telegram Signal Bot — Runtime Dependencies
+# Python compatibility: 3.10, 3.11, 3.12, 3.13, 3.14+
+# Footprint: ~25 MB RAM (optimized for bot-hosting.net & lightweight VPS hosts)
+# Install: pip install -r requirements.txt
+# =============================================================================
+
+# HTTP client for Twelve Data REST API & Telegram Bot API
+# (>=2.32.4 includes security fix for CVE-2024-47081)
+requests>=2.32.4,<3.0.0
+
+# Connection pooling & automatic retry adapter used by requests
+urllib3>=2.2.3,<3.0.0
+
+# Up-to-date Mozilla Root CA bundle for reliable HTTPS/TLS in minimal containers
+certifi>=2024.8.30
+
+# Environment variable & .env configuration loader
+python-dotenv>=1.0.1,<2.0.0

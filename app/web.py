@@ -7,6 +7,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import os
 from pathlib import Path
 import threading
 from typing import Any
@@ -341,7 +342,13 @@ _PORTAL_HTML = """<!DOCTYPE html>
         showFeedback("token-feedback", true, `Token verified! Bot found: ${handle}. Now proceed to Step 2.`);
         if (data.username) {
           const linkSpan = document.getElementById("bot-link-placeholder");
-          linkSpan.innerHTML = `<a href="https://t.me/${encodeURIComponent(data.username)}" target="_blank" rel="noopener">@${data.username}</a>`;
+          linkSpan.textContent = "";
+          const a = document.createElement("a");
+          a.href = `https://t.me/${encodeURIComponent(data.username)}`;
+          a.target = "_blank";
+          a.rel = "noopener";
+          a.textContent = `@${data.username}`;
+          linkSpan.appendChild(a);
         }
       } else {
         showFeedback("token-feedback", false, data.error || "Could not verify token", data.hint);
@@ -392,7 +399,7 @@ def _write_env_key(env_path: Path, key: str, value: str) -> None:
     found = False
     if env_path.is_file():
         for line in env_path.read_text(encoding="utf-8").splitlines():
-            if line.startswith(f"{key}="):
+            if line.lstrip().startswith(f"{key}="):
                 lines.append(f"{key}={value}")
                 found = True
             else:
@@ -400,6 +407,10 @@ def _write_env_key(env_path: Path, key: str, value: str) -> None:
     if not found:
         lines.append(f"{key}={value}")
     env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
 
 
 class WebPortalServer:
@@ -522,6 +533,8 @@ class WebPortalServer:
                         )
                         return
                     api_key = str(payload.get("api_key", "")).strip()
+                    if len(api_key) >= 2 and api_key[0] == api_key[-1] and api_key[0] in {'"', "'"}:
+                        api_key = api_key[1:-1].strip()
                     try:
                         price = verify_twelvedata_key(api_key, symbol=portal.runner.config.symbol)
                     except OnboardingValidationError as exc:
@@ -598,7 +611,7 @@ class WebPortalServer:
                             alerts_enabled=True,
                         )
                     )
-                    portal.runner.register_bot_connection(record)
+                    portal.runner.register_bot_connection(record, drain_updates=True)
                     self._send_json(
                         HTTPStatus.OK,
                         {

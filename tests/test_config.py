@@ -128,6 +128,18 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 load_config()
 
+    def test_cleans_quoted_secrets_and_bot_prefix(self) -> None:
+        env = {
+            "TWELVE_DATA_API_KEY": '  "real-td-key"  ',
+            "TELEGRAM_BOT_TOKEN": "  'bot123456:real-token'  ",
+            "TELEGRAM_CHAT_ID": '  "987654321"  ',
+        }
+        with patch.dict(os.environ, env, clear=True):
+            config = load_config()
+        self.assertEqual(config.twelve_data_api_key, "real-td-key")
+        self.assertEqual(config.telegram_bot_token, "123456:real-token")
+        self.assertEqual(config.telegram_chat_id, "987654321")
+
 
 if __name__ == "__main__":
     unittest.main()

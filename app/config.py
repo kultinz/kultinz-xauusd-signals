@@ -6,8 +6,11 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 
 from dotenv import load_dotenv
+
+_BOT_PREFIX_RE = re.compile(r"^bot(?=\d{6,16}:)", re.IGNORECASE)
 
 SUPPORTED_INTERVALS = {
     "1min",
@@ -112,6 +115,13 @@ def _parse_bool(name: str, default: bool) -> bool:
     )
 
 
+def _clean_secret(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        value = value[1:-1].strip()
+    return value
+
+
 def _is_missing_or_placeholder(value: str) -> bool:
     return value.strip() in PLACEHOLDER_VALUES
 
@@ -145,9 +155,9 @@ def load_config(
     else:
         load_dotenv(override=False)
 
-    raw_td_key = os.getenv("TWELVE_DATA_API_KEY", "").strip()
-    raw_tg_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    raw_tg_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    raw_td_key = _clean_secret(os.getenv("TWELVE_DATA_API_KEY", ""))
+    raw_tg_token = _BOT_PREFIX_RE.sub("", _clean_secret(os.getenv("TELEGRAM_BOT_TOKEN", "")))
+    raw_tg_chat = _clean_secret(os.getenv("TELEGRAM_CHAT_ID", ""))
 
     twelve_data_api_key = "" if _is_missing_or_placeholder(raw_td_key) else raw_td_key
     telegram_bot_token = "" if _is_missing_or_placeholder(raw_tg_token) else raw_tg_token

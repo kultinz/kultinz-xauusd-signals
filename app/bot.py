@@ -111,18 +111,34 @@ class SignalBotRunner:
             self._last_checked_monotonic = None
             self._next_check_at = time.monotonic()
 
-    def register_bot_connection(self, record: ConnectedBot) -> None:
+    def register_bot_connection(
+        self,
+        record: ConnectedBot,
+        drain_updates: bool = False,
+    ) -> None:
         """Register or update a live Telegram bot session after onboarding."""
         with self._lock:
             if record.key in self._sessions:
                 self._sessions[record.key].record = record
             else:
+                client = TelegramClient(
+                    bot_token=record.bot_token,
+                    default_chat_id=record.chat_id,
+                )
+                update_offset: int | None = None
+                if drain_updates:
+                    try:
+                        update_offset = client.drain_pending_updates()
+                    except TelegramError as exc:
+                        logger.warning(
+                            "Could not drain pending updates for newly connected bot %s: %s",
+                            record.label or record.chat_id,
+                            exc,
+                        )
                 self._sessions[record.key] = _BotSession(
                     record=record,
-                    client=TelegramClient(
-                        bot_token=record.bot_token,
-                        default_chat_id=record.chat_id,
-                    ),
+                    client=client,
+                    update_offset=update_offset,
                 )
 
     def list_session_summaries(self) -> list[dict[str, Any]]:
@@ -426,7 +442,9 @@ class SignalBotRunner:
             for update in updates:
                 update_id = update.get("update_id")
                 if isinstance(update_id, int):
-                    primary.update_offset = update_id + 1
+                    next_offset = update_id + 1
+                    for shared in token_sessions:
+                        shared.update_offset = next_offset
                 msg = update.get("message") or update.get("channel_post")
                 if not isinstance(msg, dict):
                     continue

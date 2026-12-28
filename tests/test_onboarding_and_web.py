@@ -21,7 +21,7 @@ from app.onboarding import (
     sanitize_and_validate_chat_id,
     verify_bot_token,
 )
-from app.web import WebPortalServer
+from app.web import WebPortalServer, _PORTAL_HTML, _write_env_key
 
 _VALID_TOKEN = "123456789:ABCdefGHI_jklMNO-pqrSTUvwxYZ12345"
 
@@ -174,6 +174,10 @@ class OnboardingTests(unittest.TestCase):
                     )
                     self.assertEqual(code, 200)
                     tg_cls.return_value.send_message.assert_called_once()
+                    self.assertIn(
+                        (_VALID_TOKEN, "987654321"),
+                        runner._sessions,
+                    )
 
                 raw_status = urllib.request.urlopen(f"{base_url}/api/status").read().decode("utf-8")
                 self.assertNotIn(_VALID_TOKEN, raw_status)
@@ -183,6 +187,38 @@ class OnboardingTests(unittest.TestCase):
                 self.assertEqual(status["connected_bots"][0]["masked_token"], "123456789:****")
             finally:
                 server.stop()
+
+    def test_portal_html_has_no_innerhtml_assignment(self) -> None:
+        self.assertNotIn(".innerHTML", _PORTAL_HTML)
+
+    def test_write_env_key_updates_indented_key_and_appends(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_path = Path(tmpdir) / ".env"
+            env_path.write_text("  TWELVE_DATA_API_KEY=old\nOTHER=1\n", encoding="utf-8")
+            _write_env_key(env_path, "TWELVE_DATA_API_KEY", "new-key")
+            _write_env_key(env_path, "TELEGRAM_CHAT_ID", "987654321")
+            content = env_path.read_text(encoding="utf-8")
+            self.assertIn("TWELVE_DATA_API_KEY=new-key\n", content)
+            self.assertNotIn("TWELVE_DATA_API_KEY=old", content)
+            self.assertIn("OTHER=1\n", content)
+            self.assertIn("TELEGRAM_CHAT_ID=987654321\n", content)
+
+    def test_connect_bot_drains_stale_updates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BotConnectionStore(str(Path(tmpdir) / "bots.json"))
+            config = BotConfig(
+                twelve_data_api_key="td-secret-key",
+                enable_web_portal=True,
+                connections_file=str(Path(tmpdir) / "bots.json"),
+            )
+            runner = SignalBotRunner(config=config, market_client=MagicMock(), connection_store=store)
+            record = ConnectedBot(bot_token=_VALID_TOKEN, chat_id="987654321", label="Alex")
+            fake_client = MagicMock()
+            fake_client.drain_pending_updates.return_value = 99
+            with patch("app.bot.TelegramClient", return_value=fake_client):
+                runner.register_bot_connection(record, drain_updates=True)
+            fake_client.drain_pending_updates.assert_called_once()
+            self.assertEqual(runner._sessions[record.key].update_offset, 99)
 
 
 if __name__ == "__main__":

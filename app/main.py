@@ -6,6 +6,7 @@ import argparse
 import logging
 from pathlib import Path
 import sys
+import webbrowser
 
 # Ensure `from app...` imports work when invoked directly as `python app/main.py`.
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -61,6 +62,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Override port for the Web Setup Wizard (default: 8080).",
     )
     parser.add_argument(
+        "--open-browser",
+        action="store_true",
+        help="Open the Web Setup Wizard in the default browser once ready.",
+    )
+    parser.add_argument(
         "--env-file",
         default=None,
         help="Path to an optional .env file to load.",
@@ -86,6 +92,8 @@ def run_cli_setup_wizard(env_file: str | None = None) -> int:
     print("STEP 1 of 3 — Market Data Key (Free from https://twelvedata.com/)")
     while True:
         td_key = input("Paste your Twelve Data API key: ").strip()
+        if len(td_key) >= 2 and td_key[0] == td_key[-1] and td_key[0] in {'"', "'"}:
+            td_key = td_key[1:-1].strip()
         try:
             price = verify_twelvedata_key(td_key)
             print(f"  ✓ Market data works! Live XAU/USD price: {price:.2f}\n")
@@ -116,6 +124,11 @@ def run_cli_setup_wizard(env_file: str | None = None) -> int:
     # Step 3: Telegram Chat ID
     print("STEP 3 of 3 — Your Telegram Chat ID")
     print(f"  First open {handle} in Telegram and tap START (or send 'hi').")
+    config_preview = load_config(
+        env_file=str(env_path) if env_path.is_file() else None,
+        require_telegram=False,
+        require_twelvedata=False,
+    )
     while True:
         raw_chat = input("Press ENTER to auto-detect your Chat ID (or type it manually): ").strip()
         try:
@@ -126,11 +139,6 @@ def run_cli_setup_wizard(env_file: str | None = None) -> int:
             else:
                 chat_id = sanitize_and_validate_chat_id(raw_chat, bot_token=bot_token)
             client = TelegramClient(bot_token=bot_token, default_chat_id=chat_id)
-            config_preview = load_config(
-                env_file=str(env_path) if env_path.is_file() else None,
-                require_telegram=False,
-                require_twelvedata=False,
-            )
             client.send_message(
                 format_welcome_test_message(config_preview, bot_username=info.get("username", "")),
                 chat_id=chat_id,
@@ -150,7 +158,7 @@ def run_cli_setup_wizard(env_file: str | None = None) -> int:
     _write_env_key(env_path, "TELEGRAM_BOT_TOKEN", bot_token)
     _write_env_key(env_path, "TELEGRAM_CHAT_ID", chat_id)
 
-    store = BotConnectionStore()
+    store = BotConnectionStore(config_preview.connections_file)
     store.upsert_bot(
         ConnectedBot(
             bot_token=bot_token,
@@ -160,7 +168,7 @@ def run_cli_setup_wizard(env_file: str | None = None) -> int:
             alerts_enabled=True,
         )
     )
-    print(f"All done! Saved to {env_path} and data/connected_bots.json.")
+    print(f"All done! Saved to {env_path} and {config_preview.connections_file}.")
     print("Run `python main.py` (or double-click the launcher) to start receiving signals.")
     return 0
 
@@ -241,7 +249,16 @@ def main(argv: list[str] | None = None) -> int:
             env_path=args.env_file or ".env",
         )
         portal.start()
-        print(f"\nOpen the easy setup page in your browser: http://{config.web_host}:{portal.bound_port}\n")
+        browser_host = (
+            "127.0.0.1" if config.web_host in {"0.0.0.0", "::"} else config.web_host
+        )
+        portal_url = f"http://{browser_host}:{portal.bound_port}"
+        print(f"\nOpen the easy setup page in your browser: {portal_url}\n")
+        if args.open_browser:
+            try:
+                webbrowser.open(portal_url)
+            except Exception:
+                pass
 
     try:
         runner.run_forever()
