@@ -1,10 +1,26 @@
 # Zero-Tech Step-by-Step Setup Guide
 
-This guide walks you through connecting **your own personal Telegram bot** using your **Bot Token** and **Chat ID** — no coding experience needed.
+This guide walks you through connecting **your own personal Telegram bot** using your **Bot Token** and **Chat ID** — and hosting it **24/7 online for free** — with no coding experience needed.
 
 ---
 
-## Option A — Easiest (Visual Web Setup Wizard)
+## Option A — Host 24/7 Online for Free on Bot-Hosting.net (Recommended — Works From Phone or PC!)
+
+Your bot keeps running even when your phone or computer is turned off:
+
+1. Get your **3 values** using Steps 1–3 below (`TWELVE_DATA_API_KEY`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_CHAT_ID`).
+2. Tap the 1-Click Deploy link:
+   **[Deploy Free 24/7 on Bot-Hosting.net](https://bot-hosting.net/deploy?source=github&repo=kultinz/kultinz-xauusd-signals&branch=main&name=xauusd-gold-signals)**
+3. Sign in, keep **Runtime** on **Python**, and click **Launch deployment**.
+4. Open the **Environment** tab → click **Add variable** for each of your 3 values (check **Secret**).
+5. Check **Startup** → confirm **Entry file** is `main.py`.
+6. Click **Start**! Your bot sends an Online message with menu buttons straight to your Telegram.
+
+> For ZIP uploads, multi-user Web Portal hosting, Railway, Render, Docker, and troubleshooting, see [HOSTING_GUIDE.md](HOSTING_GUIDE.md).
+
+---
+
+## Option B — Run on Your Own Computer (Visual Web Setup Wizard)
 
 1. **Double-click** `Start_Bot_Windows.bat` (Windows) or `Start_Bot_Mac_Linux.command` (Mac/Linux).
    - Or run: `python main.py --web`
@@ -13,7 +29,7 @@ This guide walks you through connecting **your own personal Telegram bot** using
 
 ---
 
-## Option B — Guided Terminal Setup
+## Option C — Guided Terminal Setup
 
 Run:
 
@@ -56,8 +72,8 @@ The bot asks one question at a time, validates each answer, auto-detects your Ch
 
 ### Step 3: Get Your Own Numeric Chat ID
 
-- **Easiest method (recommended):** In the Web Setup Wizard (or `--setup`), click **Auto-Detect My Chat ID** after tapping **START** in Step 2. It grabs your exact number automatically.
-- **Manual method (if hosting on bot-hosting.net):**
+- **Easiest method (when running locally):** In the Web Setup Wizard (or `--setup`), click **Auto-Detect My Chat ID** after tapping **START** in Step 2. It grabs your exact number automatically.
+- **For hosting on bot-hosting.net (manual method):**
   1. Search for **`@userinfobot`** in Telegram and tap **Start**.
   2. Copy the number shown next to **`Id:`**.
   - For a **Telegram channel** instead of a private chat: add your new bot as an **Admin** of the channel, post any message in the channel, and use the channel's numeric ID (it starts with **`-100`**).
@@ -71,8 +87,8 @@ The bot asks one question at a time, validates each answer, auto-detects your Ch
 
 ### Step 4: Verify With a Live Test Message
 
-1. Click **Send Test Alert & Connect My Bot** in the Web Setup Wizard (or finish Step 3 in `--setup`).
-2. Check Telegram — you should receive **"Connected Successfully!"** with **5 tappable buttons** at the bottom of your screen:
+1. On **bot-hosting.net**, click **Start** and check the **Console** tab (or click **Send Test Alert & Connect My Bot** in the Web Setup Wizard).
+2. Check Telegram — you should receive your welcome / online message with **5 tappable buttons** at the bottom of your screen:
    - **📊 Latest Signal** — current XAU/USD price, Confluence %, **SL**, **TP1**, and **TP2**
    - **📈 Win Rate** — live walk-forward historical accuracy stats
    - **🔔 Alerts ON/OFF** — pause or resume automatic push alerts
@@ -91,3 +107,4 @@ The bot asks one question at a time, validates each answer, auto-detects your Ch
 | "A Chat ID must be numbers only" | Remove `@` or letters; use digits only (with `-100` for channels). |
 | Channel isn't receiving alerts | Make sure your bot is added to the channel as an **Administrator** with permission to post messages. |
 | Twelve Data API error | Check that you signed up at [twelvedata.com](https://twelvedata.com/) and copied the full API key (free Basic plan includes 800 calls/day). |
+| Hosted bot stopped after 4 days | On the Free plan of **bot-hosting.net**, click **Renew** every 4 days in the dashboard. |

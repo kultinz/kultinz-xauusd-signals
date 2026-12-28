@@ -11,6 +11,8 @@ import re
 from dotenv import load_dotenv
 
 _BOT_PREFIX_RE = re.compile(r"^bot(?=\d{6,16}:)", re.IGNORECASE)
+_ENV_BOT_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
+_ENV_CHAT_ID_RE = re.compile(r"^-?\d+$")
 
 SUPPORTED_INTERVALS = {
     "1min",
@@ -203,8 +205,33 @@ def load_config(
         raise ConfigError(
             "Missing or placeholder required environment variable(s): "
             + ", ".join(missing)
-            + ". Run `python main.py --setup` or `python main.py --web` for step-by-step setup."
+            + ". On bot-hosting.net, add them in the 'Environment' tab (with Secret checked). "
+            "Locally, run `python main.py --web` or `python main.py --setup`."
         )
+
+    if telegram_bot_token:
+        if telegram_bot_token.startswith("@") or "t.me/" in telegram_bot_token.lower():
+            raise ConfigError(
+                "TELEGRAM_BOT_TOKEN looks like a bot username or link. "
+                "Paste the HTTP API Token containing ':' from @BotFather."
+            )
+        if not _ENV_BOT_TOKEN_RE.match(telegram_bot_token):
+            raise ConfigError(
+                "TELEGRAM_BOT_TOKEN must be formatted like '123456789:ABCdef...' (digits, ':', token) "
+                "with no spaces. Copy the full HTTP API Token from @BotFather."
+            )
+
+    if telegram_chat_id:
+        if telegram_chat_id.startswith("@") or not _ENV_CHAT_ID_RE.match(telegram_chat_id):
+            raise ConfigError(
+                "TELEGRAM_CHAT_ID must be numbers only (e.g. 987654321 or -1001234567890), "
+                "not an @username. Message @userinfobot on Telegram to get your numeric ID."
+            )
+        if telegram_bot_token and telegram_chat_id == telegram_bot_token.split(":", 1)[0]:
+            raise ConfigError(
+                "TELEGRAM_CHAT_ID matches your Bot's own ID (the digits before ':' in "
+                "TELEGRAM_BOT_TOKEN). Use your personal Chat ID from @userinfobot instead."
+            )
 
     symbol = os.getenv("SYMBOL", "XAU/USD").strip() or "XAU/USD"
     candle_interval = os.getenv("CANDLE_INTERVAL", "10min").strip() or "10min"

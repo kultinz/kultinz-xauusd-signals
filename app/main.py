@@ -175,6 +175,13 @@ def run_cli_setup_wizard(env_file: str | None = None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Parse CLI arguments, initialize clients, and execute the bot or setup wizard."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(line_buffering=True)
+            except Exception:
+                pass
+
     args = _parse_args(argv)
     if args.setup:
         return run_cli_setup_wizard(env_file=args.env_file)
@@ -190,7 +197,12 @@ def main(argv: list[str] | None = None) -> int:
         if not args.once and not args.dry_run and not web_mode:
             print(f"Configuration error: {exc}", file=sys.stderr)
             print("Easy fix:", file=sys.stderr)
-            print("  • Run `python main.py --web` for the visual step-by-step setup wizard", file=sys.stderr)
+            print(
+                "  • Hosting on bot-hosting.net? Open the 'Environment' tab, click 'Add variable' "
+                "for TWELVE_DATA_API_KEY, TELEGRAM_BOT_TOKEN, and TELEGRAM_CHAT_ID, then click Start.",
+                file=sys.stderr,
+            )
+            print("  • Running locally? Run `python main.py --web` for the visual setup wizard", file=sys.stderr)
             print("  • Or run `python main.py --setup` for the guided terminal wizard", file=sys.stderr)
             print("  • Or double-click Start_Bot_Windows.bat / Start_Bot_Mac_Linux.command", file=sys.stderr)
             return 1

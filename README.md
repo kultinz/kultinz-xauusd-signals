@@ -1,13 +1,16 @@
 # kultinz-xauusd-signals
 
+[![Deploy Free 24/7 on bot-hosting.net](https://img.shields.io/badge/Deploy%20Free%2024%2F7-bot--hosting.net-f59e0b?style=for-the-badge)](https://bot-hosting.net/deploy?source=github&repo=kultinz/kultinz-xauusd-signals&branch=main&name=xauusd-gold-signals)
+
 A lightweight, beginner-friendly Telegram alert bot for **XAU/USD (Gold)** signals powered by the **Twelve Data API**.
 
 > **Honest Disclaimer:** This is an **alert-only** project. It does **not** place trades, execute orders, or guarantee future profits. No trading strategy can guarantee an 80–90% win rate in every market condition. This bot uses strict multi-indicator confluence filters plus a conservative `TP1` target (and a live walk-forward historical win-rate checker) to prioritize higher-probability setups.
 
 ---
 
-## What's New
+## Features
 
+- **Designed for 24/7 Bot Hosting:** Ready for one-click deployment on [bot-hosting.net](https://bot-hosting.net/) (free 256 MB RAM tier), plus included manifests for **Railway**, **Render**, **Docker**, and **Procfile** PaaS hosts.
 - **High-Confluence Strategy (0–100% Score):** Combines **EMA 9 / 21 / 50**, **ADX(14) + DI**, **RSI(14)**, **MACD(12, 26, 9)**, **candle close confirmation**, and **anti-overextension checks**.
 - **Always Provides Stop Loss, TP1 & TP2:** Every signal response (`BUY`, `SELL`, and `HOLD` reference bias) always shows **Entry**, **Stop Loss (`SL`)**, **Take Profit 1 (`TP1` — high-probability scalp target)**, and **Take Profit 2 (`TP2` — runner target)**.
 - **Live Historical Win-Rate Tracker:** Tap **📈 Win Rate** (or `/winrate`) to see walk-forward `TP1` and `TP2` hit rates across the recent 200-candle window.
@@ -17,7 +20,67 @@ A lightweight, beginner-friendly Telegram alert bot for **XAU/USD (Gold)** signa
   with **Auto-Detect Chat ID**, mistake-proof validation, and a live test message.
 - **Tappable Telegram Menu Buttons:** No slash commands to memorize!
 
-> **New to Telegram bots?** Read the foolproof [SETUP_GUIDE.md](SETUP_GUIDE.md) for step-by-step instructions with RIGHT vs WRONG examples.
+> **New to Telegram bots?** Read [SETUP_GUIDE.md](SETUP_GUIDE.md) for zero-tech Bot Token & Chat ID steps, and [HOSTING_GUIDE.md](HOSTING_GUIDE.md) for full 24/7 hosting instructions.
+
+---
+
+## Quick Start & 24/7 Hosting
+
+### 1. Free 24/7 Cloud Hosting on Bot-Hosting.net (Recommended — Phone or PC)
+
+1. Tap **[Deploy on Bot-Hosting.net](https://bot-hosting.net/deploy?source=github&repo=kultinz/kultinz-xauusd-signals&branch=main&name=xauusd-gold-signals)** (or click **New deployment → Application → GitHub** and paste `https://github.com/kultinz/kultinz-xauusd-signals`, branch `main`).
+2. Keep **Runtime** set to **Python** and click **Launch deployment**.
+3. Open **Startup** → verify **Entry file** is `main.py` (leave **Start command** as `Default`).
+4. Open the **Environment** tab → click **Add variable** (check **Secret**) for:
+   - `TWELVE_DATA_API_KEY` (free at [twelvedata.com](https://twelvedata.com/))
+   - `TELEGRAM_BOT_TOKEN` (from `@BotFather`)
+   - `TELEGRAM_CHAT_ID` (from `@userinfobot` — remember to tap **START** inside your own bot first!)
+   - *(Optional multi-user Web Setup Portal)*: `ENABLE_WEB_PORTAL=true`, `WEB_HOST=0.0.0.0`, and `WEB_PORT=<port from Network/Ports tab>`.
+5. Click **Start**! On the Free plan, click **Renew** every 4 days in the dashboard.
+
+See [HOSTING_GUIDE.md](HOSTING_GUIDE.md) for ZIP upload steps, troubleshooting, and **Railway / Render / Docker / VPS** guides.
+
+### 2. Double-Click Desktop Launchers (Run on Your PC)
+- **Windows:** Double-click `Start_Bot_Windows.bat`
+- **Mac / Linux:** Double-click `Start_Bot_Mac_Linux.command`
+
+The launcher installs dependencies automatically, launches the bot, and opens `http://127.0.0.1:8080` in your browser once ready.
+
+### 3. Other Always-On Cloud Hosts (Included Files)
+- **Railway.app:** `railway.json` (24/7 Python worker)
+- **Render.com:** `render.yaml` (background worker blueprint)
+- **Docker / VPS:** `Dockerfile` & `.dockerignore`
+- **Heroku / PaaS:** `Procfile` (`worker: python main.py`)
+
+### 4. Command-Line Setup (Optional)
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# Option 1: Visual Web Setup Wizard
+python main.py --web --open-browser
+
+# Option 2: Interactive Terminal Setup Wizard
+python main.py --setup
+
+# Option 3: Classic .env config
+cp .env.example .env
+# edit .env, then test once without sending Telegram messages:
+python main.py --once --dry-run
+python main.py
+```
+
+### CLI Flags
+
+- `--web`: Launch the visual step-by-step Web Setup Wizard alongside the signal bot (default `http://127.0.0.1:8080`).
+- `--port PORT`: Override the Web Setup Wizard port.
+- `--open-browser`: Automatically open the Web Setup Wizard in your browser once it is ready.
+- `--setup`: Launch the interactive terminal setup wizard.
+- `--once`: Run a single signal check and exit.
+- `--dry-run`: Print the evaluated signal to stdout without requiring Telegram credentials.
+- `--env-file PATH`: Load environment variables from a custom `.env` file.
 
 ---
 
@@ -57,45 +120,6 @@ Each connected bot only responds to its own authorized `chat_id`.
 
 ---
 
-## Quick Start (Zero Tech Skill)
-
-### 1. Double-Click Launchers
-- **Windows:** Double-click `Start_Bot_Windows.bat`
-- **Mac / Linux:** Double-click `Start_Bot_Mac_Linux.command`
-
-The launcher sets up Python automatically, opens `http://127.0.0.1:8080` in your browser, and guides you through connecting your Bot Token and Chat ID step by step.
-
-### 2. Command-Line Setup (Optional)
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-
-# Option 1: Visual Web Setup Wizard
-python main.py --web
-
-# Option 2: Interactive Terminal Setup Wizard
-python main.py --setup
-
-# Option 3: Classic .env config
-cp .env.example .env
-# edit .env, then test once without sending Telegram messages:
-python main.py --once --dry-run
-python main.py
-```
-
-### CLI Flags
-
-- `--web`: Launch the visual step-by-step Web Setup Wizard alongside the signal bot (default `http://127.0.0.1:8080`).
-- `--port PORT`: Override the Web Setup Wizard port.
-- `--setup`: Launch the interactive terminal setup wizard.
-- `--once`: Run a single signal check and exit.
-- `--dry-run`: Print the evaluated signal to stdout without requiring Telegram credentials.
-- `--env-file PATH`: Load environment variables from a custom `.env` file.
-
----
-
 ## Environment Variables
 
 | Variable | Default | Description |
@@ -126,18 +150,6 @@ python main.py
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 ---
-
-## Deploying on bot-hosting.net
-
-1. Create a Python deployment on [bot-hosting.net](https://bot-hosting.net/).
-2. Upload `main.py`, `requirements.txt`, and the `app/` folder (do **not** upload `.venv/`, `.env`, or `data/`).
-3. Keep startup file set to **`main.py`** (or `app/main.py`).
-4. Add environment variables in the panel:
-   - `TWELVE_DATA_API_KEY`
-   - `TELEGRAM_BOT_TOKEN`
-   - `TELEGRAM_CHAT_ID`
-   - *(Optional for multi-user hosting)* Set `ENABLE_WEB_PORTAL=true` and `WEB_HOST=0.0.0.0` so non-technical users can connect their own bots via the browser wizard.
-5. Start the deployment.
 
 ## Running Tests
 

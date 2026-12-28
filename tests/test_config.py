@@ -140,6 +140,40 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.telegram_bot_token, "123456:real-token")
         self.assertEqual(config.telegram_chat_id, "987654321")
 
+    def test_missing_env_error_mentions_bot_hosting_environment_tab(self) -> None:
+        env = {"CONNECTIONS_FILE": "/tmp/nonexistent_bots_test.json"}
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ConfigError) as ctx:
+                load_config()
+        msg = str(ctx.exception)
+        self.assertIn("bot-hosting.net", msg)
+        self.assertIn("Environment", msg)
+
+    def test_rejects_username_or_link_in_telegram_bot_token(self) -> None:
+        for bad_token in ("@mygold_bot", "https://t.me/mygold_bot", "123456-missing-colon"):
+            env = {**_BASE_ENV, "TELEGRAM_BOT_TOKEN": bad_token}
+            with patch.dict(os.environ, env, clear=True):
+                with self.assertRaises(ConfigError):
+                    load_config()
+
+    def test_rejects_non_numeric_telegram_chat_id(self) -> None:
+        for bad_chat in ("@alex_trader", "abc123"):
+            env = {**_BASE_ENV, "TELEGRAM_CHAT_ID": bad_chat}
+            with patch.dict(os.environ, env, clear=True):
+                with self.assertRaises(ConfigError):
+                    load_config()
+
+    def test_rejects_bot_own_id_as_telegram_chat_id(self) -> None:
+        env = {
+            **_BASE_ENV,
+            "TELEGRAM_BOT_TOKEN": "123456:real-token",
+            "TELEGRAM_CHAT_ID": "123456",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ConfigError) as ctx:
+                load_config()
+        self.assertIn("Bot's own ID", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

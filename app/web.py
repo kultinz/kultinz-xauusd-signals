@@ -266,6 +266,21 @@ _PORTAL_HTML = """<!DOCTYPE html>
       <div class="feedback" id="connect-feedback"></div>
     </section>
 
+    <section class="card">
+      <h2>☁️ Want Your Bot Running 24/7 (Even When Your Phone/PC Is Off)?</h2>
+      <p class="subtitle">Host your own copy free on <b>bot-hosting.net</b> in 3 quick steps — no coding needed:</p>
+      <ol class="guide" style="margin-top:10px;">
+        <li>Click the button below to create a <b>Python</b> deployment directly from GitHub.</li>
+        <li>Open the <b>Environment</b> tab, add <code>TWELVE_DATA_API_KEY</code>, <code>TELEGRAM_BOT_TOKEN</code>, and <code>TELEGRAM_CHAT_ID</code> (check <i>Secret</i>).</li>
+        <li>Click <b>Start</b> — your bot runs 24/7 in the cloud!</li>
+      </ol>
+      <div class="row">
+        <a href="https://bot-hosting.net/deploy?source=github&amp;repo=kultinz/kultinz-xauusd-signals&amp;branch=main&amp;name=xauusd-gold-signals" target="_blank" rel="noopener" style="text-decoration:none;">
+          <button type="button" class="btn-primary">Deploy Free 24/7 on bot-hosting.net ↗</button>
+        </a>
+      </div>
+    </section>
+
     <p class="disclaimer">
       Alert-only tool — does not place trades or guarantee future profits. Historical win rates are simulations on recent market candles.
     </p>

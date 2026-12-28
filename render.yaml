@@ -1,0 +1,19 @@
+services:
+  - type: worker
+    name: kultinz-xauusd-signals
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    envVars:
+      - key: TWELVE_DATA_API_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: SYMBOL
+        value: XAU/USD
+      - key: CANDLE_INTERVAL
+        value: 10min
+      - key: CHECK_INTERVAL_SECONDS
+        value: "600"
