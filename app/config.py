@@ -81,6 +81,30 @@ class BotConfig:
     web_host: str = "127.0.0.1"
     web_port: int = 8080
     connections_file: str = "data/connected_bots.json"
+    telegram_chat_ids: tuple[str, ...] = ()
+    admin_chat_id: str = ""
+    enable_access_requests: bool = True
+
+    def __post_init__(self) -> None:
+        if self.telegram_chat_ids:
+            ids = tuple(
+                dict.fromkeys(str(cid).strip() for cid in self.telegram_chat_ids if str(cid).strip())
+            )
+            object.__setattr__(self, "telegram_chat_ids", ids)
+            if not self.telegram_chat_id and ids:
+                object.__setattr__(self, "telegram_chat_id", ids[0])
+        elif self.telegram_chat_id:
+            parsed = parse_chat_id_list(self.telegram_chat_id)
+            object.__setattr__(self, "telegram_chat_ids", parsed)
+            if parsed:
+                object.__setattr__(self, "telegram_chat_id", parsed[0])
+
+        if not self.admin_chat_id and self.telegram_chat_ids:
+            first_private = next(
+                (cid for cid in self.telegram_chat_ids if not cid.startswith("-")),
+                self.telegram_chat_ids[0],
+            )
+            object.__setattr__(self, "admin_chat_id", first_private)
 
 
 def _parse_int(name: str, default: int) -> int:
@@ -128,6 +152,22 @@ def _is_missing_or_placeholder(value: str) -> bool:
     return value.strip() in PLACEHOLDER_VALUES
 
 
+def parse_chat_id_list(raw: str) -> tuple[str, ...]:
+    """Parse one or more Chat IDs separated by commas, semicolons, or whitespace."""
+    cleaned = _clean_secret(raw)
+    if not cleaned:
+        return ()
+    tokens = [part.strip() for part in re.split(r"[,;\s]+", cleaned) if part.strip()]
+    result: list[str] = []
+    for token in tokens:
+        item = _clean_secret(token)
+        if not item or _is_missing_or_placeholder(item):
+            continue
+        if item not in result:
+            result.append(item)
+    return tuple(result)
+
+
 def _has_saved_connections(connections_file: str) -> bool:
     path = Path(connections_file)
     if not path.is_file():
@@ -159,11 +199,27 @@ def load_config(
 
     raw_td_key = _clean_secret(os.getenv("TWELVE_DATA_API_KEY", ""))
     raw_tg_token = _BOT_PREFIX_RE.sub("", _clean_secret(os.getenv("TELEGRAM_BOT_TOKEN", "")))
-    raw_tg_chat = _clean_secret(os.getenv("TELEGRAM_CHAT_ID", ""))
+    primary_ids = parse_chat_id_list(os.getenv("TELEGRAM_CHAT_ID", ""))
+    extra_ids = parse_chat_id_list(os.getenv("ALLOWED_CHAT_IDS", ""))
+    raw_admin_chat = _clean_secret(os.getenv("ADMIN_CHAT_ID", ""))
+    admin_chat_input = "" if _is_missing_or_placeholder(raw_admin_chat) else raw_admin_chat
+    enable_access_requests = _parse_bool("ENABLE_ACCESS_REQUESTS", True)
 
     twelve_data_api_key = "" if _is_missing_or_placeholder(raw_td_key) else raw_td_key
     telegram_bot_token = "" if _is_missing_or_placeholder(raw_tg_token) else raw_tg_token
-    telegram_chat_id = "" if _is_missing_or_placeholder(raw_tg_chat) else raw_tg_chat
+
+    combined_ids: list[str] = []
+    if admin_chat_input:
+        combined_ids.append(admin_chat_input)
+    for cid in (*primary_ids, *extra_ids):
+        if cid not in combined_ids:
+            combined_ids.append(cid)
+    telegram_chat_ids = tuple(combined_ids)
+    telegram_chat_id = telegram_chat_ids[0] if telegram_chat_ids else ""
+    resolved_admin_chat_id = admin_chat_input or next(
+        (cid for cid in telegram_chat_ids if not cid.startswith("-")),
+        telegram_chat_id,
+    )
 
     connections_file = (
         os.getenv("CONNECTIONS_FILE", "data/connected_bots.json").strip()
@@ -221,13 +277,14 @@ def load_config(
                 "with no spaces. Copy the full HTTP API Token from @BotFather."
             )
 
-    if telegram_chat_id:
-        if telegram_chat_id.startswith("@") or not _ENV_CHAT_ID_RE.match(telegram_chat_id):
+    bot_id = telegram_bot_token.split(":", 1)[0] if telegram_bot_token else ""
+    for cid in telegram_chat_ids:
+        if cid.startswith("@") or not _ENV_CHAT_ID_RE.match(cid):
             raise ConfigError(
-                "TELEGRAM_CHAT_ID must be numbers only (e.g. 987654321 or -1001234567890), "
+                f"TELEGRAM_CHAT_ID entry {cid!r} must be numbers only (e.g. 987654321 or -1001234567890), "
                 "not an @username. Message @userinfobot on Telegram to get your numeric ID."
             )
-        if telegram_bot_token and telegram_chat_id == telegram_bot_token.split(":", 1)[0]:
+        if bot_id and cid == bot_id:
             raise ConfigError(
                 "TELEGRAM_CHAT_ID matches your Bot's own ID (the digits before ':' in "
                 "TELEGRAM_BOT_TOKEN). Use your personal Chat ID from @userinfobot instead."
@@ -394,4 +451,7 @@ def load_config(
         web_host=web_host,
         web_port=web_port,
         connections_file=connections_file,
+        telegram_chat_ids=telegram_chat_ids,
+        admin_chat_id=resolved_admin_chat_id,
+        enable_access_requests=enable_access_requests,
     )

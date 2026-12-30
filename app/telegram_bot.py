@@ -29,12 +29,23 @@ BTN_WIN_RATE = "📈 Win Rate"
 BTN_ALERTS_TOGGLE = "🔔 Alerts ON/OFF"
 BTN_BOT_STATUS = "⚙️ Bot Status"
 BTN_HELP_GUIDE = "❓ Help & Guide"
+BTN_MANAGE_USERS = "👥 Manage Users"
 
 MAIN_MENU_KEYBOARD: dict[str, Any] = {
     "keyboard": [
         [{"text": BTN_LATEST_SIGNAL}, {"text": BTN_WIN_RATE}],
         [{"text": BTN_ALERTS_TOGGLE}, {"text": BTN_BOT_STATUS}],
         [{"text": BTN_HELP_GUIDE}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+
+ADMIN_MENU_KEYBOARD: dict[str, Any] = {
+    "keyboard": [
+        [{"text": BTN_LATEST_SIGNAL}, {"text": BTN_WIN_RATE}],
+        [{"text": BTN_ALERTS_TOGGLE}, {"text": BTN_BOT_STATUS}],
+        [{"text": BTN_MANAGE_USERS}, {"text": BTN_HELP_GUIDE}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -125,6 +136,43 @@ class TelegramClient:
         result = self._request("sendMessage", payload)
         return result if isinstance(result, dict) else {}
 
+    def answer_callback_query(
+        self,
+        callback_query_id: str,
+        text: str = "",
+        show_alert: bool = False,
+    ) -> bool:
+        """Acknowledge an inline keyboard button tap."""
+        payload: dict[str, Any] = {
+            "callback_query_id": str(callback_query_id),
+            "show_alert": show_alert,
+        }
+        if text:
+            payload["text"] = text
+        result = self._request("answerCallbackQuery", payload)
+        return bool(result)
+
+    def edit_message_text(
+        self,
+        chat_id: str,
+        message_id: int,
+        text: str,
+        parse_mode: str = "HTML",
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Edit an existing Telegram message text and inline keyboard."""
+        payload: dict[str, Any] = {
+            "chat_id": str(chat_id),
+            "message_id": int(message_id),
+            "text": text,
+            "parse_mode": parse_mode,
+            "disable_web_page_preview": True,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        result = self._request("editMessageText", payload)
+        return result if isinstance(result, dict) else {}
+
     def get_updates(
         self,
         offset: int | None = None,
@@ -133,7 +181,13 @@ class TelegramClient:
         """Fetch incoming bot updates via long-polling."""
         payload: dict[str, Any] = {
             "timeout": timeout,
-            "allowed_updates": ["message", "edited_message", "channel_post", "my_chat_member"],
+            "allowed_updates": [
+                "message",
+                "edited_message",
+                "channel_post",
+                "my_chat_member",
+                "callback_query",
+            ],
         }
         if offset is not None:
             payload["offset"] = offset

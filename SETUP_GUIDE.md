@@ -97,6 +97,18 @@ The bot asks one question at a time, validates each answer, auto-detects your Ch
 
 ---
 
+## Allowing Only Specific People to Use Your Bot
+
+By default, only your Chat ID can use the bot. To invite specific friends without opening it to strangers:
+
+- **Option 1 (Easiest — Inside Telegram):** Have your friend open your bot and tap **START** → **🙋 Request Access**. You immediately receive **✅ Approve** and **❌ Decline** buttons! Tap **👥 Manage Users** anytime to add (`/allow 123456789 Name`) or remove (`/revoke 123456789`) people.
+- **Option 2 (In `.env` / `bot-hosting.net`):** Separate multiple numeric Chat IDs with commas:
+  ```env
+  TELEGRAM_CHAT_ID=987654321,111222333,444555666
+  ```
+
+---
+
 ## Common Mistakes Checklist
 
 | Problem | Fix |

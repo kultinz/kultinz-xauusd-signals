@@ -1,4 +1,4 @@
-"""Runtime loop, multi-bot broadcasting, and tappable Telegram menu dispatcher."""
+"""Runtime loop, multi-user access control, broadcasting, and Telegram menu dispatcher."""
 
 from __future__ import annotations
 
@@ -12,13 +12,22 @@ from typing import Any
 
 from app.config import BotConfig
 from app.formatter import (
+    format_access_request_admin_message,
     format_help_message,
+    format_private_access_denied_message,
     format_signal_message,
     format_startup_message,
     format_status_message,
+    format_users_list_message,
+    format_welcome_test_message,
     format_win_rate_message,
 )
-from app.onboarding import BotConnectionStore, ConnectedBot
+from app.onboarding import (
+    BotConnectionStore,
+    ConnectedBot,
+    OnboardingValidationError,
+    sanitize_and_validate_chat_id,
+)
 from app.signals import (
     SignalAlertTracker,
     SignalResult,
@@ -27,10 +36,12 @@ from app.signals import (
     evaluate_strategy_win_rate,
 )
 from app.telegram_bot import (
+    ADMIN_MENU_KEYBOARD,
     BTN_ALERTS_TOGGLE,
     BTN_BOT_STATUS,
     BTN_HELP_GUIDE,
     BTN_LATEST_SIGNAL,
+    BTN_MANAGE_USERS,
     BTN_WIN_RATE,
     MAIN_MENU_KEYBOARD,
     TelegramClient,
@@ -39,6 +50,8 @@ from app.telegram_bot import (
 from app.twelvedata import Candle, TwelveDataClient, TwelveDataError
 
 logger = logging.getLogger(__name__)
+
+_ACCESS_REQUEST_COOLDOWN_SECONDS = 600.0
 
 
 @dataclass
@@ -49,7 +62,7 @@ class _BotSession:
 
 
 class SignalBotRunner:
-    """Coordinates scheduled signal checks, multi-bot broadcasting, and Telegram menus."""
+    """Coordinates scheduled signal checks, multi-user access control, and Telegram menus."""
 
     def __init__(
         self,
@@ -76,6 +89,8 @@ class SignalBotRunner:
         self._stop_requested = False
         self._lock = threading.RLock()
         self._sessions: dict[tuple[str, str], _BotSession] = {}
+        # Maps requester_chat_id -> (last_request_monotonic, display_name, username)
+        self._pending_requests: dict[str, tuple[float, str, str]] = {}
 
         if self.connection_store is not None:
             for record in self.connection_store.list_bots(include_env_config=self.config):
@@ -88,14 +103,22 @@ class SignalBotRunner:
                 )
         elif self.telegram_client is not None:
             token = self.config.telegram_bot_token or "__single_client__"
-            chat_id = str(self.config.telegram_chat_id or self.telegram_client.default_chat_id)
-            record = ConnectedBot(
-                bot_token=token,
-                chat_id=chat_id,
-                label="Primary",
-                alerts_enabled=True,
+            chat_ids = self.config.telegram_chat_ids or (
+                (str(self.config.telegram_chat_id or self.telegram_client.default_chat_id),)
             )
-            self._sessions[record.key] = _BotSession(record=record, client=self.telegram_client)
+            admin_id = str(self.config.admin_chat_id or chat_ids[0])
+            for cid in chat_ids:
+                label = "Admin" if str(cid) == admin_id else "Allowed"
+                record = ConnectedBot(
+                    bot_token=token,
+                    chat_id=str(cid),
+                    label=label,
+                    alerts_enabled=True,
+                )
+                self._sessions[record.key] = _BotSession(
+                    record=record,
+                    client=self.telegram_client,
+                )
 
     def request_stop(self) -> None:
         """Signal the main loop to exit gracefully."""
@@ -115,13 +138,14 @@ class SignalBotRunner:
         self,
         record: ConnectedBot,
         drain_updates: bool = False,
+        client_override: TelegramClient | None = None,
     ) -> None:
-        """Register or update a live Telegram bot session after onboarding."""
+        """Register or update a live Telegram bot session after onboarding or approval."""
         with self._lock:
             if record.key in self._sessions:
                 self._sessions[record.key].record = record
             else:
-                client = TelegramClient(
+                client = client_override or TelegramClient(
                     bot_token=record.bot_token,
                     default_chat_id=record.chat_id,
                 )
@@ -140,6 +164,64 @@ class SignalBotRunner:
                     client=client,
                     update_offset=update_offset,
                 )
+
+    def revoke_bot_connection(self, bot_token: str, chat_id: str) -> tuple[bool, bool]:
+        """Remove a chat ID from live sessions and persistent store.
+
+        Returns (removed_from_active, is_in_env).
+        """
+        cid = str(chat_id)
+        key = (bot_token, cid)
+        removed = False
+        with self._lock:
+            if key in self._sessions:
+                del self._sessions[key]
+                removed = True
+        if self.connection_store is not None:
+            if self.connection_store.remove_bot(bot_token, cid):
+                removed = True
+        is_in_env = (
+            bot_token == self.config.telegram_bot_token
+            and cid in self.config.telegram_chat_ids
+        )
+        return removed, is_in_env
+
+    def _admin_chat_id_for_token(self, bot_token: str) -> str:
+        if (
+            bot_token in {self.config.telegram_bot_token, "__single_client__"}
+            and self.config.admin_chat_id
+        ):
+            return str(self.config.admin_chat_id)
+        with self._lock:
+            token_sessions = [
+                s for s in self._sessions.values() if s.record.bot_token == bot_token
+            ]
+        for s in token_sessions:
+            if not str(s.record.chat_id).startswith("-"):
+                return str(s.record.chat_id)
+        return str(token_sessions[0].record.chat_id) if token_sessions else ""
+
+    def _is_admin_session(self, session: _BotSession) -> bool:
+        admin_id = self._admin_chat_id_for_token(session.record.bot_token)
+        return bool(admin_id) and str(session.record.chat_id) == admin_id
+
+    def _keyboard_for_session(self, session: _BotSession) -> dict[str, Any]:
+        return ADMIN_MENU_KEYBOARD if self._is_admin_session(session) else MAIN_MENU_KEYBOARD
+
+    def _private_admin_session(self, token_sessions: list[_BotSession]) -> _BotSession | None:
+        if not token_sessions:
+            return None
+        admin_id = self._admin_chat_id_for_token(token_sessions[0].record.bot_token)
+        if not admin_id or admin_id.startswith("-"):
+            return None
+        for s in token_sessions:
+            if str(s.record.chat_id) == admin_id:
+                return s
+        return None
+
+    def _token_sessions(self, bot_token: str) -> list[_BotSession]:
+        with self._lock:
+            return [s for s in self._sessions.values() if s.record.bot_token == bot_token]
 
     def list_session_summaries(self) -> list[dict[str, Any]]:
         """Return safe non-secret summaries of connected bots for web status display."""
@@ -227,7 +309,7 @@ class SignalBotRunner:
                     session.client.send_message(
                         message,
                         chat_id=session.record.chat_id,
-                        reply_markup=MAIN_MENU_KEYBOARD,
+                        reply_markup=self._keyboard_for_session(session),
                     )
                     self.alerts_sent += 1
                     alerted = True
@@ -251,9 +333,297 @@ class SignalBotRunner:
             return "/status"
         if stripped == BTN_HELP_GUIDE:
             return "/help"
+        if stripped == BTN_MANAGE_USERS:
+            return "/users"
         if stripped.startswith("/"):
             return stripped.split()[0].split("@")[0].lower()
         return ""
+
+    def _send_users_list(self, session: _BotSession) -> None:
+        token = session.record.bot_token
+        admin_id = self._admin_chat_id_for_token(token)
+        token_sessions = self._token_sessions(token)
+        users_data = [
+            {
+                "chat_id": s.record.chat_id,
+                "label": s.record.label or f"Chat {s.record.chat_id}",
+                "alerts_enabled": s.record.alerts_enabled,
+            }
+            for s in token_sessions
+        ]
+        env_ids = self.config.telegram_chat_ids if token == self.config.telegram_bot_token else ()
+        text = format_users_list_message(users_data, admin_id, env_ids)
+
+        inline_rows: list[list[dict[str, str]]] = []
+        for s in token_sessions:
+            cid = str(s.record.chat_id)
+            if cid == admin_id:
+                continue
+            short_label = (s.record.label or f"Chat {cid}")[:18]
+            inline_rows.append(
+                [{"text": f"❌ Remove {short_label} ({cid})", "callback_data": f"revoke:{cid}"}]
+            )
+
+        reply_markup: dict[str, Any] = (
+            {"inline_keyboard": inline_rows} if inline_rows else self._keyboard_for_session(session)
+        )
+        session.client.send_message(
+            text,
+            chat_id=session.record.chat_id,
+            reply_markup=reply_markup,
+        )
+
+    def _approve_chat_id(
+        self,
+        bot_token: str,
+        target_chat_id: str,
+        label: str,
+        notifier: TelegramClient,
+    ) -> ConnectedBot:
+        record = ConnectedBot(
+            bot_token=bot_token,
+            chat_id=str(target_chat_id),
+            label=label.strip() or f"User {target_chat_id}",
+            alerts_enabled=True,
+        )
+        if self.connection_store is not None:
+            record = self.connection_store.upsert_bot(record)
+        shared_override = notifier if bot_token == "__single_client__" else None
+        self.register_bot_connection(
+            record,
+            drain_updates=False,
+            client_override=shared_override,
+        )
+        self._pending_requests.pop(str(target_chat_id), None)
+        try:
+            notifier.send_message(
+                format_welcome_test_message(self.config),
+                chat_id=str(target_chat_id),
+                reply_markup=MAIN_MENU_KEYBOARD,
+            )
+        except TelegramError as exc:
+            logger.warning("Could not send approval welcome to chat_id=%s: %s", target_chat_id, exc)
+        return record
+
+    def _handle_callback_query(
+        self,
+        callback: dict[str, Any],
+        token_sessions: list[_BotSession],
+    ) -> None:
+        if not token_sessions:
+            return
+        primary = token_sessions[0]
+        bot_token = primary.record.bot_token
+        cb_id = str(callback.get("id", ""))
+        data = str(callback.get("data", ""))
+        msg = callback.get("message") or {}
+        chat = msg.get("chat") or {}
+        clicker_chat_id = str(chat.get("id", ""))
+        message_id = msg.get("message_id")
+        from_user = callback.get("from") or {}
+
+        def _safe_answer(text: str, show_alert: bool = False) -> None:
+            if not cb_id:
+                return
+            try:
+                primary.client.answer_callback_query(cb_id, text=text, show_alert=show_alert)
+            except TelegramError:
+                pass
+
+        if data == "req_access":
+            if any(str(s.record.chat_id) == clicker_chat_id for s in token_sessions):
+                _safe_answer("You already have access!")
+                return
+            if not self.config.enable_access_requests:
+                _safe_answer("Access requests are disabled.", show_alert=True)
+                return
+            admin_session = self._private_admin_session(token_sessions)
+            if admin_session is None:
+                _safe_answer(
+                    "Please send your Chat ID directly to the bot owner.",
+                    show_alert=True,
+                )
+                return
+
+            now_mono = time.monotonic()
+            existing = self._pending_requests.get(clicker_chat_id)
+            if existing is not None and (now_mono - existing[0]) < _ACCESS_REQUEST_COOLDOWN_SECONDS:
+                _safe_answer("Request already sent! Please wait for approval.")
+                return
+
+            display_name = " ".join(
+                part
+                for part in (
+                    str(from_user.get("first_name") or "").strip(),
+                    str(from_user.get("last_name") or "").strip(),
+                )
+                if part
+            ) or str(from_user.get("username") or "").strip() or f"Chat {clicker_chat_id}"
+            username = str(from_user.get("username") or "").strip()
+            self._pending_requests[clicker_chat_id] = (now_mono, display_name, username)
+
+            admin_text = format_access_request_admin_message(
+                chat_id=clicker_chat_id,
+                display_name=display_name,
+                username=username,
+            )
+            admin_keyboard = {
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Approve", "callback_data": f"approve:{clicker_chat_id}"},
+                        {"text": "❌ Decline", "callback_data": f"decline:{clicker_chat_id}"},
+                    ]
+                ]
+            }
+            admin_session.client.send_message(
+                admin_text,
+                chat_id=admin_session.record.chat_id,
+                reply_markup=admin_keyboard,
+            )
+            if isinstance(message_id, int):
+                try:
+                    primary.client.edit_message_text(
+                        chat_id=clicker_chat_id,
+                        message_id=message_id,
+                        text=(
+                            "⏳ <b>Access request sent to the bot admin!</b>\n"
+                            "You will receive a welcome message here as soon as they approve you."
+                        ),
+                    )
+                except TelegramError:
+                    pass
+            _safe_answer("Request sent to bot admin!")
+            return
+
+        if data.startswith(("approve:", "decline:", "revoke:")):
+            admin_id = self._admin_chat_id_for_token(bot_token)
+            if not admin_id or clicker_chat_id != admin_id:
+                _safe_answer("🔒 Admin only.", show_alert=True)
+                return
+
+            action, target_id = data.split(":", 1)
+            target_id = target_id.strip()
+
+            if action == "approve":
+                pending = self._pending_requests.get(target_id)
+                label = pending[1] if pending is not None else f"User {target_id}"
+                record = self._approve_chat_id(bot_token, target_id, label, primary.client)
+                result_text = (
+                    f"✅ <b>Approved:</b> {record.label} (<code>{target_id}</code>)\n"
+                    "They now have full access to signals and alerts."
+                )
+                if isinstance(message_id, int):
+                    try:
+                        primary.client.edit_message_text(
+                            chat_id=clicker_chat_id,
+                            message_id=message_id,
+                            text=result_text,
+                        )
+                    except TelegramError:
+                        primary.client.send_message(result_text, chat_id=clicker_chat_id)
+                else:
+                    primary.client.send_message(result_text, chat_id=clicker_chat_id)
+                _safe_answer("User approved!")
+                return
+
+            if action == "decline":
+                self._pending_requests.pop(target_id, None)
+                result_text = f"❌ <b>Declined access for Chat ID</b> <code>{target_id}</code>."
+                if isinstance(message_id, int):
+                    try:
+                        primary.client.edit_message_text(
+                            chat_id=clicker_chat_id,
+                            message_id=message_id,
+                            text=result_text,
+                        )
+                    except TelegramError:
+                        primary.client.send_message(result_text, chat_id=clicker_chat_id)
+                try:
+                    primary.client.send_message(
+                        "Sorry, your access request for this private bot was declined.",
+                        chat_id=target_id,
+                    )
+                except TelegramError:
+                    pass
+                _safe_answer("Request declined.")
+                return
+
+            if action == "revoke":
+                if target_id == admin_id:
+                    _safe_answer("You cannot remove your own admin Chat ID.", show_alert=True)
+                    return
+                removed, is_in_env = self.revoke_bot_connection(bot_token, target_id)
+                if removed:
+                    note = (
+                        "\n<i>Note: Also remove this ID from TELEGRAM_CHAT_ID in .env / "
+                        "bot-hosting.net so it does not re-appear after a restart.</i>"
+                        if is_in_env
+                        else ""
+                    )
+                    reply = f"🗑 <b>Removed Chat ID</b> <code>{target_id}</code>.{note}"
+                    _safe_answer("User removed.")
+                else:
+                    reply = f"Chat ID <code>{target_id}</code> was not in the active list."
+                    _safe_answer("User not found.")
+                primary.client.send_message(reply, chat_id=clicker_chat_id)
+                return
+
+    def dispatch_bot_update(
+        self,
+        update: dict[str, Any],
+        token_sessions: list[_BotSession],
+    ) -> None:
+        """Route one polled update (authorized command, callback button, or private request)."""
+        callback = update.get("callback_query")
+        if isinstance(callback, dict):
+            try:
+                self._handle_callback_query(callback, token_sessions)
+            except TelegramError as exc:
+                logger.error("Failed handling Telegram callback_query: %s", exc)
+            return
+
+        msg = update.get("message") or update.get("channel_post")
+        if not isinstance(msg, dict) or not token_sessions:
+            return
+
+        chat = msg.get("chat") or {}
+        chat_id = str(chat.get("id", ""))
+        for candidate in token_sessions:
+            if str(candidate.record.chat_id) == chat_id:
+                try:
+                    self.handle_telegram_update(update, session=candidate)
+                except TelegramError as exc:
+                    logger.error("Failed handling Telegram update: %s", exc)
+                return
+
+        # Unapproved user: respond ONLY to /start or /request in private chats.
+        chat_type = str(chat.get("type", "private"))
+        text = msg.get("text")
+        if chat_type != "private" or not isinstance(text, str):
+            return
+        cmd = text.strip().split()[0].split("@")[0].lower() if text.strip().startswith("/") else ""
+        if cmd not in {"/start", "/request"}:
+            return
+
+        admin_session = self._private_admin_session(token_sessions)
+        can_request = self.config.enable_access_requests and admin_session is not None
+        reply_markup: dict[str, Any] | None = (
+            {
+                "inline_keyboard": [
+                    [{"text": "🙋 Request Access", "callback_data": "req_access"}]
+                ]
+            }
+            if can_request
+            else None
+        )
+        try:
+            token_sessions[0].client.send_message(
+                format_private_access_denied_message(self.config, chat_id, can_request=can_request),
+                chat_id=chat_id,
+                reply_markup=reply_markup,
+            )
+        except TelegramError as exc:
+            logger.warning("Could not send private access notice to chat_id=%s: %s", chat_id, exc)
 
     def handle_telegram_update(
         self,
@@ -286,13 +656,103 @@ class SignalBotRunner:
         if not command:
             return
 
+        keyboard = self._keyboard_for_session(target_session)
         logger.info("Handling Telegram action: %s (chat_id=%s)", command, chat_id)
+
+        if command in {"/users", "/allow", "/revoke", "/remove", "/kick"}:
+            if not self._is_admin_session(target_session):
+                target_session.client.send_message(
+                    "🔒 Only the bot admin can manage approved users.",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+
+            if command == "/users":
+                self._send_users_list(target_session)
+                return
+
+            parts = text.strip().split()
+            if command == "/allow":
+                if len(parts) < 2:
+                    target_session.client.send_message(
+                        "Usage: <code>/allow 123456789 Optional Name</code>",
+                        chat_id=chat_id,
+                        reply_markup=keyboard,
+                    )
+                    return
+                try:
+                    new_chat_id = sanitize_and_validate_chat_id(
+                        parts[1],
+                        bot_token=target_session.record.bot_token,
+                    )
+                except OnboardingValidationError as exc:
+                    target_session.client.send_message(
+                        f"⚠️ {exc}\n<i>Tip: {exc.hint}</i>",
+                        chat_id=chat_id,
+                        reply_markup=keyboard,
+                    )
+                    return
+                label = " ".join(parts[2:]).strip() or f"User {new_chat_id}"
+                record = self._approve_chat_id(
+                    target_session.record.bot_token,
+                    new_chat_id,
+                    label,
+                    target_session.client,
+                )
+                target_session.client.send_message(
+                    f"✅ Approved <b>{record.label}</b> (<code>{new_chat_id}</code>).\n"
+                    "If they haven't tapped START on your bot yet, ask them to open it and tap START.",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+
+            # /revoke, /remove, /kick
+            if len(parts) < 2:
+                target_session.client.send_message(
+                    "Usage: <code>/revoke 123456789</code>",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+            revoke_id = parts[1].strip()
+            if revoke_id == str(target_session.record.chat_id):
+                target_session.client.send_message(
+                    "⚠️ You cannot remove your own admin Chat ID.",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+            removed, is_in_env = self.revoke_bot_connection(
+                target_session.record.bot_token,
+                revoke_id,
+            )
+            if removed:
+                note = (
+                    "\n<i>Note: Also remove this ID from TELEGRAM_CHAT_ID in .env / "
+                    "bot-hosting.net so it does not re-appear after a restart.</i>"
+                    if is_in_env
+                    else ""
+                )
+                target_session.client.send_message(
+                    f"🗑 Removed Chat ID <code>{revoke_id}</code>.{note}",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+            else:
+                target_session.client.send_message(
+                    f"Chat ID <code>{revoke_id}</code> was not found in the approved list.",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+            return
 
         if command in {"/start", "/help"}:
             target_session.client.send_message(
                 format_help_message(self.config),
                 chat_id=chat_id,
-                reply_markup=MAIN_MENU_KEYBOARD,
+                reply_markup=keyboard,
             )
             return
 
@@ -307,7 +767,7 @@ class SignalBotRunner:
             target_session.client.send_message(
                 reply,
                 chat_id=chat_id,
-                reply_markup=MAIN_MENU_KEYBOARD,
+                reply_markup=keyboard,
             )
             return
 
@@ -316,7 +776,7 @@ class SignalBotRunner:
             target_session.client.send_message(
                 "🔕 <b>Push alerts paused.</b> Send /unmute or tap <b>🔔 Alerts ON/OFF</b> to resume.",
                 chat_id=chat_id,
-                reply_markup=MAIN_MENU_KEYBOARD,
+                reply_markup=keyboard,
             )
             return
 
@@ -325,7 +785,7 @@ class SignalBotRunner:
             target_session.client.send_message(
                 "🔔 <b>Push alerts enabled.</b>",
                 chat_id=chat_id,
-                reply_markup=MAIN_MENU_KEYBOARD,
+                reply_markup=keyboard,
             )
             return
 
@@ -347,7 +807,7 @@ class SignalBotRunner:
                     alerts_enabled=target_session.record.alerts_enabled,
                 ),
                 chat_id=chat_id,
-                reply_markup=MAIN_MENU_KEYBOARD,
+                reply_markup=keyboard,
             )
             return
 
@@ -359,13 +819,13 @@ class SignalBotRunner:
                 target_session.client.send_message(
                     f"⚠️ Could not calculate {self.config.symbol} win-rate stats right now. Please try again shortly.",
                     chat_id=chat_id,
-                    reply_markup=MAIN_MENU_KEYBOARD,
+                    reply_markup=keyboard,
                 )
                 return
             target_session.client.send_message(
                 format_win_rate_message(stats, self.config),
                 chat_id=chat_id,
-                reply_markup=MAIN_MENU_KEYBOARD,
+                reply_markup=keyboard,
             )
             return
 
@@ -377,21 +837,21 @@ class SignalBotRunner:
                 target_session.client.send_message(
                     f"⚠️ Could not fetch the latest {self.config.symbol} signal right now. Please try again shortly.",
                     chat_id=chat_id,
-                    reply_markup=MAIN_MENU_KEYBOARD,
+                    reply_markup=keyboard,
                 )
                 return
 
             target_session.client.send_message(
                 format_signal_message(result, self.config, heading_prefix="Current Signal"),
                 chat_id=chat_id,
-                reply_markup=MAIN_MENU_KEYBOARD,
+                reply_markup=keyboard,
             )
             return
 
         target_session.client.send_message(
             "Unknown command. Tap one of the menu buttons below or send /help.",
             chat_id=chat_id,
-            reply_markup=MAIN_MENU_KEYBOARD,
+            reply_markup=keyboard,
         )
 
     def _set_session_alerts(self, session: _BotSession, enabled: bool) -> None:
@@ -428,7 +888,7 @@ class SignalBotRunner:
             min(10, max(0, int(max_wait_seconds))) if len(by_token) == 1 else 0
         )
 
-        for token_sessions in by_token.values():
+        for bot_token, token_sessions in by_token.items():
             primary = token_sessions[0]
             try:
                 updates = primary.client.get_updates(
@@ -443,18 +903,10 @@ class SignalBotRunner:
                 update_id = update.get("update_id")
                 if isinstance(update_id, int):
                     next_offset = update_id + 1
-                    for shared in token_sessions:
+                    for shared in self._token_sessions(bot_token):
                         shared.update_offset = next_offset
-                msg = update.get("message") or update.get("channel_post")
-                if not isinstance(msg, dict):
-                    continue
-                chat_id = str((msg.get("chat") or {}).get("id", ""))
-                for candidate in token_sessions:
-                    if str(candidate.record.chat_id) == chat_id:
-                        try:
-                            self.handle_telegram_update(update, session=candidate)
-                        except TelegramError as exc:
-                            logger.error("Failed handling Telegram update: %s", exc)
+                current_token_sessions = self._token_sessions(bot_token)
+                self.dispatch_bot_update(update, current_token_sessions)
 
         if len(by_token) > 1 or poll_timeout == 0:
             self._sleep_interruptibly(min(2.0, max(0.5, max_wait_seconds)))
@@ -479,9 +931,11 @@ class SignalBotRunner:
                     continue
                 polled_tokens.add(session.record.bot_token)
                 try:
-                    session.update_offset = session.client.drain_pending_updates()
+                    offset = session.client.drain_pending_updates()
+                    for shared in self._token_sessions(session.record.bot_token):
+                        shared.update_offset = offset
                     if session is initial_sessions[0]:
-                        self.update_offset = session.update_offset
+                        self.update_offset = offset
                 except TelegramError as exc:
                     logger.warning("Could not drain pending Telegram updates on startup: %s", exc)
 
@@ -494,7 +948,7 @@ class SignalBotRunner:
                     session.client.send_message(
                         startup_text,
                         chat_id=session.record.chat_id,
-                        reply_markup=MAIN_MENU_KEYBOARD,
+                        reply_markup=self._keyboard_for_session(session),
                     )
                 except TelegramError as exc:
                     logger.warning("Could not send startup message: %s", exc)

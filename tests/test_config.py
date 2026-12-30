@@ -174,6 +174,46 @@ class ConfigTests(unittest.TestCase):
                 load_config()
         self.assertIn("Bot's own ID", str(ctx.exception))
 
+    def test_parses_multiple_chat_ids_and_merges_allowed_chat_ids(self) -> None:
+        env = {
+            "TWELVE_DATA_API_KEY": "real-td-key",
+            "TELEGRAM_BOT_TOKEN": "123456:real-token",
+            "TELEGRAM_CHAT_ID": "-100333333, 987654321, 987654321",
+            "ALLOWED_CHAT_IDS": "111222333; 444555666",
+            "ENABLE_ACCESS_REQUESTS": "false",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            config = load_config()
+        self.assertEqual(
+            config.telegram_chat_ids,
+            ("-100333333", "987654321", "111222333", "444555666"),
+        )
+        # First positive (private) ID is automatically selected as admin when ADMIN_CHAT_ID is unset.
+        self.assertEqual(config.admin_chat_id, "987654321")
+        self.assertFalse(config.enable_access_requests)
+
+    def test_explicit_admin_chat_id_is_prepended_and_validated(self) -> None:
+        env = {
+            "TWELVE_DATA_API_KEY": "real-td-key",
+            "TELEGRAM_BOT_TOKEN": "123456:real-token",
+            "TELEGRAM_CHAT_ID": "111222333",
+            "ADMIN_CHAT_ID": "999888777",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            config = load_config()
+        self.assertEqual(config.admin_chat_id, "999888777")
+        self.assertEqual(config.telegram_chat_ids, ("999888777", "111222333"))
+
+    def test_rejects_invalid_entry_in_comma_separated_chat_ids(self) -> None:
+        env = {
+            **_BASE_ENV,
+            "TELEGRAM_CHAT_ID": "987654321,@bad_username",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ConfigError) as ctx:
+                load_config()
+        self.assertIn("@bad_username", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

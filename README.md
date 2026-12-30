@@ -106,6 +106,29 @@ On each check (default: every `600` seconds / 10-minute UTC candles resampled fr
 
 ---
 
+## Private Multi-User Access Control (Invite Specific People Only)
+
+By default, your bot stays **locked to you** — strangers cannot read signals or commands. You can grant access to **specific people only** in two easy ways:
+
+### Method 1 — 1-Tap Approval Right Inside Telegram (No Restart Needed!)
+1. Give your friend the link to your Telegram bot and tell them to tap **START**.
+2. They see a **Private Bot** message showing their numeric Chat ID and a **🙋 Request Access** button.
+3. When they tap **🙋 Request Access**, **you (Admin)** get an instant notification with **✅ Approve** and **❌ Decline** buttons.
+4. Tap **✅ Approve** — they immediately receive the welcome message, menu buttons, and live BUY/SELL alerts!
+5. Anytime later, tap **👥 Manage Users** (or send `/users`) to see approved people, add someone with `/allow 123456789 Friend`, or remove someone with **❌ Remove** (`/revoke 123456789`).
+
+### Method 2 — Multiple Chat IDs in `.env` / `bot-hosting.net`
+Put comma-separated numeric Chat IDs in `TELEGRAM_CHAT_ID` (and/or `ALLOWED_CHAT_IDS`):
+
+```env
+TELEGRAM_CHAT_ID=987654321,111222333,-1001234567890
+# Optional: pick which personal Chat ID receives approval buttons (defaults to first positive ID)
+ADMIN_CHAT_ID=987654321
+ENABLE_ACCESS_REQUESTS=true
+```
+
+---
+
 ## Telegram Buttons & Commands
 
 | Button | Command | Action |
@@ -114,9 +137,10 @@ On each check (default: every `600` seconds / 10-minute UTC candles resampled fr
 | **📈 Win Rate** | `/winrate` or `/stats` | Walk-forward historical TP1/TP2 win rate |
 | **🔔 Alerts ON/OFF** | `/mute` or `/unmute` | Pause or resume automatic push alerts |
 | **⚙️ Bot Status** | `/status` | Uptime, alert state, last check, and latest signal |
+| **👥 Manage Users** *(Admin)* | `/users`, `/allow <id> [name]`, `/revoke <id>` | View, approve, or remove specific people |
 | **❓ Help & Guide** | `/help` or `/start` | Strategy overview and tappable menu |
 
-Each connected bot only responds to its own authorized `chat_id`.
+Each bot ignores commands from anyone not on its approved list (unapproved private users only see the Private Bot / Request Access prompt on `/start` or `/request`).
 
 ---
 
@@ -126,7 +150,10 @@ Each connected bot only responds to its own authorized `chat_id`.
 | --- | --- | --- |
 | `TWELVE_DATA_API_KEY` | *(required)* | Free API key from [twelvedata.com](https://twelvedata.com/) |
 | `TELEGRAM_BOT_TOKEN` | *(optional with `--web`)* | Single-bot token from `@BotFather` |
-| `TELEGRAM_CHAT_ID` | *(optional with `--web`)* | Single-bot numeric chat/channel ID |
+| `TELEGRAM_CHAT_ID` | *(optional with `--web`)* | Single ID or comma-separated numeric Chat IDs (`id1,id2,-100...`) |
+| `ALLOWED_CHAT_IDS` | *(optional)* | Extra comma-separated allowed Chat IDs (merged with `TELEGRAM_CHAT_ID`) |
+| `ADMIN_CHAT_ID` | *(first personal ID)* | Personal Chat ID that receives 1-tap approval requests & Admin menu |
+| `ENABLE_ACCESS_REQUESTS` | `true` | Show the **🙋 Request Access** button to unapproved private users |
 | `SYMBOL` | `XAU/USD` | Instrument symbol |
 | `CANDLE_INTERVAL` | `10min` | `1min`, `5min`, `10min`, `15min`, `30min`, `45min`, `1h`, `2h`, `4h`, `8h`, `1day`, `1week`, `1month` |
 | `CHECK_INTERVAL_SECONDS` | `600` | Seconds between scheduled checks (minimum `10`) |
@@ -146,7 +173,7 @@ Each connected bot only responds to its own authorized `chat_id`.
 | `ENABLE_TELEGRAM_COMMANDS` | `true` | Enable button & command polling |
 | `ENABLE_WEB_PORTAL` | `false` | Auto-enabled when `PORT` env var is set or `--web` is passed |
 | `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `8080` | Web Setup Wizard bind host/port |
-| `CONNECTIONS_FILE` | `data/connected_bots.json` | Local gitignored registry of connected bots |
+| `CONNECTIONS_FILE` | `data/connected_bots.json` | Local gitignored registry of connected/approved users |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 ---

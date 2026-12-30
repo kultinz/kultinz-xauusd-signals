@@ -318,32 +318,35 @@ class BotConnectionStore:
             pass
 
     def list_bots(self, include_env_config: BotConfig | None = None) -> list[ConnectedBot]:
-        """Return all stored bots merged with an optional .env single-bot configuration."""
+        """Return all stored bots merged with optional .env single-bot or multi-chat IDs."""
         with self._lock:
             items = self._load_raw()
 
         seen = {item.key for item in items}
-        if (
-            include_env_config is not None
-            and include_env_config.telegram_bot_token
-            and include_env_config.telegram_chat_id
-        ):
-            env_key = (
-                include_env_config.telegram_bot_token,
-                str(include_env_config.telegram_chat_id),
+        env_items: list[ConnectedBot] = []
+        if include_env_config is not None and include_env_config.telegram_bot_token:
+            env_chat_ids = include_env_config.telegram_chat_ids or (
+                (str(include_env_config.telegram_chat_id),)
+                if include_env_config.telegram_chat_id
+                else ()
             )
-            if env_key not in seen:
-                items.insert(
-                    0,
+            admin_id = str(include_env_config.admin_chat_id)
+            for cid in env_chat_ids:
+                env_key = (include_env_config.telegram_bot_token, str(cid))
+                if env_key in seen:
+                    continue
+                seen.add(env_key)
+                label = "Admin (.env)" if str(cid) == admin_id else "Allowed (.env)"
+                env_items.append(
                     ConnectedBot(
                         bot_token=include_env_config.telegram_bot_token,
-                        chat_id=str(include_env_config.telegram_chat_id),
-                        label="Primary (.env)",
+                        chat_id=str(cid),
+                        label=label,
                         alerts_enabled=True,
                         connected_at="",
-                    ),
+                    )
                 )
-        return items
+        return env_items + items
 
     def upsert_bot(self, bot: ConnectedBot) -> ConnectedBot:
         """Insert or update a connected bot entry atomically."""

@@ -212,6 +212,205 @@ class TelegramAndBotTests(unittest.TestCase):
         self.assertIn("Take Profit 1 (TP1", output)
         self.assertIn("Take Profit 2 (TP2", output)
 
+    def test_multiple_env_chat_ids_all_receive_alerts(self) -> None:
+        market = MagicMock()
+        market.fetch_candles.return_value = _sample_buy_candles()
+        telegram = MagicMock()
+        config = BotConfig(
+            twelve_data_api_key="td-key",
+            telegram_bot_token="123456:tok",
+            telegram_chat_id="1001,2002,-1003003",
+        )
+        with patch("app.bot.TelegramClient", return_value=telegram):
+            runner = SignalBotRunner(config=config, market_client=market, telegram_client=telegram)
+            result, alerted = runner.run_scheduled_check()
+
+        self.assertEqual(result.action, "BUY")
+        self.assertTrue(alerted)
+        self.assertEqual(runner.alerts_sent, 3)
+        sent_ids = [call.kwargs["chat_id"] for call in telegram.send_message.call_args_list]
+        self.assertEqual(sent_ids, ["1001", "2002", "-1003003"])
+
+    def test_private_access_request_approval_and_revoke_flow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BotConnectionStore(str(Path(tmpdir) / "bots.json"))
+            market = MagicMock()
+            market.fetch_candles.return_value = _sample_buy_candles()
+            config = BotConfig(
+                twelve_data_api_key="td-key",
+                telegram_bot_token="123456:tok",
+                telegram_chat_id="1001",
+                connections_file=str(Path(tmpdir) / "bots.json"),
+            )
+            fake_tg = MagicMock()
+            with patch("app.bot.TelegramClient", return_value=fake_tg):
+                runner = SignalBotRunner(config=config, market_client=market, connection_store=store)
+
+                # 1. Unapproved private user taps /start -> sees private screen + req_access button, no candles fetched.
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 1,
+                        "message": {"chat": {"id": 5555, "type": "private"}, "text": "/start"},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                market.fetch_candles.assert_not_called()
+                sent_text = fake_tg.send_message.call_args.args[0]
+                sent_markup = fake_tg.send_message.call_args.kwargs["reply_markup"]
+                self.assertIn("Private XAU/USD Signal Bot", sent_text)
+                self.assertIn("5555", sent_text)
+                self.assertEqual(sent_markup["inline_keyboard"][0][0]["callback_data"], "req_access")
+
+                # 2. Unapproved user taps Request Access -> notifies Admin (1001) with Approve/Decline buttons.
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 2,
+                        "callback_query": {
+                            "id": "cb1",
+                            "data": "req_access",
+                            "from": {"id": 5555, "first_name": "Sam", "username": "samgold"},
+                            "message": {"chat": {"id": 5555}, "message_id": 10},
+                        },
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertEqual(fake_tg.send_message.call_args.kwargs["chat_id"], "1001")
+                admin_markup = fake_tg.send_message.call_args.kwargs["reply_markup"]
+                self.assertEqual(admin_markup["inline_keyboard"][0][0]["callback_data"], "approve:5555")
+                self.assertEqual(admin_markup["inline_keyboard"][0][1]["callback_data"], "decline:5555")
+
+                # 3. Repeat Request Access tap inside cooldown does not re-spam admin.
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 3,
+                        "callback_query": {
+                            "id": "cb2",
+                            "data": "req_access",
+                            "from": {"id": 5555, "first_name": "Sam"},
+                            "message": {"chat": {"id": 5555}, "message_id": 10},
+                        },
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                fake_tg.send_message.assert_not_called()
+
+                # 4. Non-admin cannot tap approve:5555.
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 4,
+                        "callback_query": {
+                            "id": "cb3",
+                            "data": "approve:5555",
+                            "from": {"id": 5555},
+                            "message": {"chat": {"id": 5555}, "message_id": 11},
+                        },
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertEqual(runner.active_bot_count(), 1)
+                self.assertIn("Admin only", fake_tg.answer_callback_query.call_args.kwargs["text"])
+
+                # 5. Admin approves 5555 -> persisted in store, welcome sent, user can tap Latest Signal.
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 5,
+                        "callback_query": {
+                            "id": "cb4",
+                            "data": "approve:5555",
+                            "from": {"id": 1001},
+                            "message": {"chat": {"id": 1001}, "message_id": 12},
+                        },
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertEqual(runner.active_bot_count(), 2)
+                self.assertTrue(any(b.chat_id == "5555" for b in store.list_bots()))
+
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 6,
+                        "message": {"chat": {"id": 5555, "type": "private"}, "text": BTN_LATEST_SIGNAL},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertIn("Current Signal: BUY", fake_tg.send_message.call_args.args[0])
+
+                # 6. Admin self-revoke is blocked; revoking 5555 removes them from active + store.
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 7,
+                        "message": {"chat": {"id": 1001, "type": "private"}, "text": "/revoke 1001"},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertIn("cannot remove your own admin", fake_tg.send_message.call_args.args[0])
+                self.assertEqual(runner.active_bot_count(), 2)
+
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 8,
+                        "message": {"chat": {"id": 1001, "type": "private"}, "text": "/revoke 5555"},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertEqual(runner.active_bot_count(), 1)
+                self.assertFalse(any(b.chat_id == "5555" for b in store.list_bots()))
+
+    def test_admin_allow_users_and_non_admin_restriction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BotConnectionStore(str(Path(tmpdir) / "bots.json"))
+            config = BotConfig(
+                twelve_data_api_key="td-key",
+                telegram_bot_token="123456:tok",
+                telegram_chat_id="1001",
+                connections_file=str(Path(tmpdir) / "bots.json"),
+            )
+            fake_tg = MagicMock()
+            with patch("app.bot.TelegramClient", return_value=fake_tg):
+                runner = SignalBotRunner(config=config, market_client=MagicMock(), connection_store=store)
+                # Admin adds 7777 via /allow
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 1,
+                        "message": {"chat": {"id": 1001, "type": "private"}, "text": "/allow 7777 Alex"},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertEqual(runner.active_bot_count(), 2)
+
+                # Non-admin (7777) cannot use /users or /allow
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 2,
+                        "message": {"chat": {"id": 7777, "type": "private"}, "text": "/users"},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertIn("Only the bot admin", fake_tg.send_message.call_args.args[0])
+
+                # Admin runs /users -> sees both 1001 and 7777 + inline Remove button for 7777
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 3,
+                        "message": {"chat": {"id": 1001, "type": "private"}, "text": "/users"},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                text = fake_tg.send_message.call_args.args[0]
+                markup = fake_tg.send_message.call_args.kwargs["reply_markup"]
+                self.assertIn("1001", text)
+                self.assertIn("7777", text)
+                self.assertEqual(markup["inline_keyboard"][0][0]["callback_data"], "revoke:7777")
+
 
 if __name__ == "__main__":
     unittest.main()

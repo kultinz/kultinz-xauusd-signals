@@ -283,3 +283,94 @@ def format_welcome_test_message(config: BotConfig, bot_username: str = "") -> st
             "<i>Alert only — does not place trades or guarantee future win rates.</i>",
         ]
     )
+
+
+def format_private_access_denied_message(
+    config: BotConfig,
+    chat_id: str,
+    can_request: bool = True,
+) -> str:
+    """Format message shown to unapproved private users opening a private bot."""
+    symbol = html.escape(config.symbol)
+    safe_chat_id = html.escape(str(chat_id))
+    action_line = (
+        "Tap <b>🙋 Request Access</b> below to ask the bot owner to approve you, "
+        "or send them your Chat ID above."
+        if can_request
+        else "Share your Chat ID above with the bot owner so they can add you to the approved list."
+    )
+    return "\n".join(
+        [
+            f"🔒 <b>Private {symbol} Signal Bot</b>",
+            "",
+            "This bot is restricted to approved members only.",
+            f"Your Telegram Chat ID: <code>{safe_chat_id}</code>",
+            "",
+            action_line,
+        ]
+    )
+
+
+def format_access_request_admin_message(
+    chat_id: str,
+    display_name: str,
+    username: str = "",
+) -> str:
+    """Format notification sent to the admin when someone taps Request Access."""
+    safe_name = html.escape(display_name.strip() or "Telegram User")
+    safe_chat_id = html.escape(str(chat_id))
+    lines = [
+        "🔔 <b>New Bot Access Request</b>",
+        "",
+        f"<b>Name:</b> {safe_name}",
+    ]
+    if username.strip():
+        clean_user = username.strip().lstrip("@")
+        lines.append(f"<b>Username:</b> @{html.escape(clean_user)}")
+    lines.extend(
+        [
+            f"<b>Chat ID:</b> <code>{safe_chat_id}</code>",
+            "",
+            "Tap a button below to give or deny access immediately:",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def format_users_list_message(
+    users: list[dict[str, object]],
+    admin_chat_id: str,
+    env_chat_ids: tuple[str, ...] = (),
+) -> str:
+    """Format approved user roster and admin management commands for /users."""
+    lines = [
+        f"👥 <b>Approved Bot Users ({len(users)})</b>",
+        "",
+    ]
+    if not users:
+        lines.append("No approved users found.")
+    else:
+        for user in users:
+            cid = str(user.get("chat_id", ""))
+            label = html.escape(str(user.get("label") or f"Chat {cid}"))
+            alerts_on = bool(user.get("alerts_enabled", True))
+            bell = "🔔" if alerts_on else "🔕"
+            tags: list[str] = []
+            if cid == str(admin_chat_id):
+                tags.append("👑 Admin")
+            if cid in env_chat_ids:
+                tags.append(".env")
+            tag_suffix = f" [{' • '.join(tags)}]" if tags else ""
+            lines.append(f"{bell} <b>{label}</b> — <code>{html.escape(cid)}</code>{tag_suffix}")
+
+    lines.extend(
+        [
+            "",
+            "<b>Quick Commands:</b>",
+            "• <code>/allow 123456789 Name</code> — Approve a specific person",
+            "• <code>/revoke 123456789</code> — Remove a person (or tap Remove below)",
+            "",
+            "<i>Anyone else who taps START on your bot can tap Request Access for 1-tap approval.</i>",
+        ]
+    )
+    return "\n".join(lines)

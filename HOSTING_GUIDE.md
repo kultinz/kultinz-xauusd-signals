@@ -63,7 +63,12 @@ Click this link to pre-fill the deployment automatically:
 | --- | --- | --- |
 | `TWELVE_DATA_API_KEY` | Free at [twelvedata.com](https://twelvedata.com/) | `a1b2c3d4e5...` |
 | `TELEGRAM_BOT_TOKEN` | `@BotFather` → `/newbot` | `123456789:ABCdefGHI...` |
-| `TELEGRAM_CHAT_ID` | `@userinfobot` (`Id:`) or Auto-Detect | `987654321` (or `-100...` for channel) |
+| `TELEGRAM_CHAT_ID` | `@userinfobot` (`Id:`) — or comma-separated IDs for multiple approved people | `987654321` or `987654321,111222333` |
+| `ALLOWED_CHAT_IDS` *(optional)* | Extra comma-separated Chat IDs merged with `TELEGRAM_CHAT_ID` | `444555666,777888999` |
+| `ADMIN_CHAT_ID` *(optional)* | Your personal Chat ID for 1-tap Approve/Decline buttons (defaults to first personal ID) | `987654321` |
+| `ENABLE_ACCESS_REQUESTS` *(optional)* | Show **🙋 Request Access** to unapproved private users (`true` by default) | `true` |
+
+> **Tip (No Restarts Needed):** Anyone else who taps **START** on your bot stays blocked until you tap **✅ Approve** on their access request notification (or run `/allow <chat_id>` in Telegram). Tap **👥 Manage Users** anytime to remove someone.
 
 #### Optional: Host the Multi-User Web Setup Wizard
 
