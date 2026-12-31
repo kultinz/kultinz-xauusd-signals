@@ -19,6 +19,7 @@ from app.onboarding import BotConnectionStore, ConnectedBot
 from app.telegram_bot import (
     BTN_ALERTS_TOGGLE,
     BTN_BOT_STATUS,
+    BTN_BROADCAST,
     BTN_HELP_GUIDE,
     BTN_LATEST_SIGNAL,
     BTN_WIN_RATE,
@@ -410,6 +411,229 @@ class TelegramAndBotTests(unittest.TestCase):
                 self.assertIn("1001", text)
                 self.assertIn("7777", text)
                 self.assertEqual(markup["inline_keyboard"][0][0]["callback_data"], "revoke:7777")
+
+    def test_admin_broadcast_button_flow_and_html_escaping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BotConnectionStore(str(Path(tmpdir) / "bots.json"))
+            # Add a second user with signal alerts paused — admin broadcast must still reach them.
+            store.upsert_bot(
+                ConnectedBot(
+                    bot_token="123456:tok",
+                    chat_id="2002",
+                    label="User2",
+                    alerts_enabled=True,
+                )
+            )
+            store.upsert_bot(
+                ConnectedBot(
+                    bot_token="123456:tok",
+                    chat_id="3003",
+                    label="User3",
+                    alerts_enabled=False,
+                )
+            )
+            config = BotConfig(
+                twelve_data_api_key="td-key",
+                telegram_bot_token="123456:tok",
+                telegram_chat_id="1001",
+                connections_file=str(Path(tmpdir) / "bots.json"),
+            )
+            fake_tg = MagicMock()
+            with patch("app.bot.TelegramClient", return_value=fake_tg):
+                runner = SignalBotRunner(config=config, market_client=MagicMock(), connection_store=store)
+                # Step 1: Admin taps Send to All button -> sees prompt + Cancel button
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 1,
+                        "message": {"chat": {"id": 1001, "type": "private"}, "text": BTN_BROADCAST},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                prompt_text = fake_tg.send_message.call_args.args[0]
+                prompt_markup = fake_tg.send_message.call_args.kwargs["reply_markup"]
+                self.assertIn("2</b> approved user(s)", prompt_text)
+                self.assertEqual(
+                    prompt_markup["inline_keyboard"][0][0]["callback_data"],
+                    "cancel_broadcast",
+                )
+
+                # Step 2: Admin sends plain multi-line text containing <, >, &
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 2,
+                        "message": {
+                            "chat": {"id": 1001, "type": "private"},
+                            "text": "Gold news at 14:30 UTC!\nWatch <2650 & >2600.",
+                        },
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                delivered_calls = [
+                    call
+                    for call in fake_tg.send_message.call_args_list
+                    if call.kwargs["chat_id"] in {"2002", "3003"}
+                ]
+                self.assertEqual(
+                    {call.kwargs["chat_id"] for call in delivered_calls},
+                    {"2002", "3003"},
+                )
+                for call in delivered_calls:
+                    body = call.args[0]
+                    self.assertIn("Gold news at 14:30 UTC!\nWatch &lt;2650 &amp; &gt;2600.", body)
+                    self.assertNotIn("<2650", body)
+
+                # Receipt sent to Admin (not the announcement itself)
+                admin_calls = [
+                    call
+                    for call in fake_tg.send_message.call_args_list
+                    if call.kwargs["chat_id"] == "1001"
+                ]
+                self.assertEqual(len(admin_calls), 1)
+                self.assertIn("Broadcast Sent!", admin_calls[0].args[0])
+                self.assertIn("<b>2</b> user(s)", admin_calls[0].args[0])
+
+    def test_admin_broadcast_cancel_and_menu_interrupt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BotConnectionStore(str(Path(tmpdir) / "bots.json"))
+            store.upsert_bot(ConnectedBot(bot_token="123456:tok", chat_id="2002", label="User2"))
+            config = BotConfig(
+                twelve_data_api_key="td-key",
+                telegram_bot_token="123456:tok",
+                telegram_chat_id="1001",
+                connections_file=str(Path(tmpdir) / "bots.json"),
+            )
+            fake_tg = MagicMock()
+            with patch("app.bot.TelegramClient", return_value=fake_tg):
+                runner = SignalBotRunner(config=config, market_client=MagicMock(), connection_store=store)
+
+                # Cancel via inline button
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 1,
+                        "message": {"chat": {"id": 1001, "type": "private"}, "text": BTN_BROADCAST},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertIn(("123456:tok", "1001"), runner._pending_broadcasts)
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 2,
+                        "callback_query": {
+                            "id": "cb_cancel",
+                            "data": "cancel_broadcast",
+                            "from": {"id": 1001},
+                            "message": {"chat": {"id": 1001}, "message_id": 20},
+                        },
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertNotIn(("123456:tok", "1001"), runner._pending_broadcasts)
+                self.assertIn("cancelled", fake_tg.edit_message_text.call_args.kwargs["text"])
+
+                # Auto-cancel when Admin taps another menu button instead of typing text
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 3,
+                        "message": {"chat": {"id": 1001, "type": "private"}, "text": BTN_BROADCAST},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 4,
+                        "message": {"chat": {"id": 1001, "type": "private"}, "text": BTN_BOT_STATUS},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertNotIn(("123456:tok", "1001"), runner._pending_broadcasts)
+                self.assertEqual(fake_tg.send_message.call_count, 1)
+                self.assertEqual(fake_tg.send_message.call_args.kwargs["chat_id"], "1001")
+                self.assertIn("Signal Bot Status", fake_tg.send_message.call_args.args[0])
+
+    def test_broadcast_command_dm_non_admin_and_zero_recipients(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = BotConnectionStore(str(Path(tmpdir) / "bots.json"))
+            config = BotConfig(
+                twelve_data_api_key="td-key",
+                telegram_bot_token="123456:tok",
+                telegram_chat_id="1001",
+                connections_file=str(Path(tmpdir) / "bots.json"),
+            )
+            fake_tg = MagicMock()
+            with patch("app.bot.TelegramClient", return_value=fake_tg):
+                runner = SignalBotRunner(config=config, market_client=MagicMock(), connection_store=store)
+
+                # Zero recipients friendly notice
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 1,
+                        "message": {"chat": {"id": 1001, "type": "private"}, "text": "/broadcast Hello"},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                self.assertIn("No other approved users", fake_tg.send_message.call_args.args[0])
+
+                # Add User 2002
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 2,
+                        "message": {"chat": {"id": 1001, "type": "private"}, "text": "/allow 2002 Bob"},
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+
+                # One-line /broadcast preserving newlines
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 3,
+                        "message": {
+                            "chat": {"id": 1001, "type": "private"},
+                            "text": "/broadcast Line 1\nLine 2",
+                        },
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                bob_call = next(
+                    c for c in fake_tg.send_message.call_args_list if c.kwargs["chat_id"] == "2002"
+                )
+                self.assertIn("Line 1\nLine 2", bob_call.args[0])
+
+                # /dm sends directly to 2002 and confirms to Admin
+                fake_tg.reset_mock()
+                runner.dispatch_bot_update(
+                    {
+                        "update_id": 4,
+                        "message": {
+                            "chat": {"id": 1001, "type": "private"},
+                            "text": "/dm 2002 Private note\nfor Bob",
+                        },
+                    },
+                    runner._token_sessions("123456:tok"),
+                )
+                bob_dm = next(
+                    c for c in fake_tg.send_message.call_args_list if c.kwargs["chat_id"] == "2002"
+                )
+                admin_ack = next(
+                    c for c in fake_tg.send_message.call_args_list if c.kwargs["chat_id"] == "1001"
+                )
+                self.assertIn("Private note\nfor Bob", bob_dm.args[0])
+                self.assertIn("Message sent", admin_ack.args[0])
+
+                # Non-admin rejected from /broadcast and /dm
+                for cmd_text in ("/broadcast sneaky", "/dm 1001 hi"):
+                    fake_tg.reset_mock()
+                    runner.dispatch_bot_update(
+                        {
+                            "update_id": 5,
+                            "message": {"chat": {"id": 2002, "type": "private"}, "text": cmd_text},
+                        },
+                        runner._token_sessions("123456:tok"),
+                    )
+                    self.assertIn("Only the bot admin", fake_tg.send_message.call_args.args[0])
 
 
 if __name__ == "__main__":

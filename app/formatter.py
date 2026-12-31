@@ -369,8 +369,24 @@ def format_users_list_message(
             "<b>Quick Commands:</b>",
             "• <code>/allow 123456789 Name</code> — Approve a specific person",
             "• <code>/revoke 123456789</code> — Remove a person (or tap Remove below)",
+            "• <b>📢 Send to All</b> (or <code>/broadcast Your message</code>) — Message all users",
+            "• <code>/dm 123456789 Your message</code> — Message one user",
             "",
             "<i>Anyone else who taps START on your bot can tap Request Access for 1-tap approval.</i>",
         ]
     )
     return "\n".join(lines)
+
+
+def format_admin_broadcast_message(config: BotConfig, body: str) -> str:
+    """Format an HTML-safe admin announcement sent to all approved users."""
+    symbol = html.escape(config.symbol)
+    safe_body = html.escape(body.strip())
+    return f"📢 <b>{symbol} Bot Announcement</b>\n\n{safe_body}"
+
+
+def format_admin_direct_message(config: BotConfig, body: str) -> str:
+    """Format an HTML-safe direct message from the bot admin to one approved user."""
+    symbol = html.escape(config.symbol)
+    safe_body = html.escape(body.strip())
+    return f"📩 <b>Message from {symbol} Bot Admin</b>\n\n{safe_body}"

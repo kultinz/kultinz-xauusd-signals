@@ -13,6 +13,8 @@ from typing import Any
 from app.config import BotConfig
 from app.formatter import (
     format_access_request_admin_message,
+    format_admin_broadcast_message,
+    format_admin_direct_message,
     format_help_message,
     format_private_access_denied_message,
     format_signal_message,
@@ -39,6 +41,7 @@ from app.telegram_bot import (
     ADMIN_MENU_KEYBOARD,
     BTN_ALERTS_TOGGLE,
     BTN_BOT_STATUS,
+    BTN_BROADCAST,
     BTN_HELP_GUIDE,
     BTN_LATEST_SIGNAL,
     BTN_MANAGE_USERS,
@@ -52,6 +55,7 @@ from app.twelvedata import Candle, TwelveDataClient, TwelveDataError
 logger = logging.getLogger(__name__)
 
 _ACCESS_REQUEST_COOLDOWN_SECONDS = 600.0
+_PENDING_BROADCAST_TTL_SECONDS = 600.0
 
 
 @dataclass
@@ -91,6 +95,8 @@ class SignalBotRunner:
         self._sessions: dict[tuple[str, str], _BotSession] = {}
         # Maps requester_chat_id -> (last_request_monotonic, display_name, username)
         self._pending_requests: dict[str, tuple[float, str, str]] = {}
+        # Maps admin session key (bot_token, chat_id) -> prompt started monotonic time
+        self._pending_broadcasts: dict[tuple[str, str], float] = {}
 
         if self.connection_store is not None:
             for record in self.connection_store.list_bots(include_env_config=self.config):
@@ -335,9 +341,77 @@ class SignalBotRunner:
             return "/help"
         if stripped == BTN_MANAGE_USERS:
             return "/users"
+        if stripped == BTN_BROADCAST:
+            return "/broadcast"
         if stripped.startswith("/"):
             return stripped.split()[0].split("@")[0].lower()
         return ""
+
+    def _broadcast_recipients(self, admin_session: _BotSession) -> list[_BotSession]:
+        admin_key = admin_session.record.key
+        if admin_session.record.bot_token in {
+            self.config.telegram_bot_token,
+            "__single_client__",
+        }:
+            with self._lock:
+                candidates = list(self._sessions.values())
+        else:
+            candidates = self._token_sessions(admin_session.record.bot_token)
+        return [s for s in candidates if s.record.key != admin_key]
+
+    def _broadcast_admin_message(self, admin_session: _BotSession, raw_body: str) -> None:
+        body = raw_body.strip()
+        keyboard = self._keyboard_for_session(admin_session)
+        if not body:
+            admin_session.client.send_message(
+                "Usage: <code>/broadcast Your message here</code> (or tap <b>📢 Send to All</b>).",
+                chat_id=admin_session.record.chat_id,
+                reply_markup=keyboard,
+            )
+            return
+        if len(body) > 3800:
+            admin_session.client.send_message(
+                "⚠️ Message is too long (max 3,800 characters). Please shorten or split it.",
+                chat_id=admin_session.record.chat_id,
+                reply_markup=keyboard,
+            )
+            return
+
+        recipients = self._broadcast_recipients(admin_session)
+        if not recipients:
+            admin_session.client.send_message(
+                "ℹ️ No other approved users are connected yet (only you, the Admin). "
+                "Add users via <b>👥 Manage Users</b> or <code>/allow &lt;chat_id&gt;</code> first.",
+                chat_id=admin_session.record.chat_id,
+                reply_markup=keyboard,
+            )
+            return
+
+        formatted = format_admin_broadcast_message(self.config, body)
+        delivered = 0
+        failed = 0
+        for recipient in recipients:
+            try:
+                recipient.client.send_message(
+                    formatted,
+                    chat_id=recipient.record.chat_id,
+                    reply_markup=self._keyboard_for_session(recipient),
+                )
+                delivered += 1
+            except TelegramError as exc:
+                failed += 1
+                logger.warning(
+                    "Admin broadcast failed for %s: %s",
+                    recipient.record.label or recipient.record.chat_id,
+                    exc,
+                )
+
+        summary_tail = f" ({failed} failed)." if failed else "."
+        admin_session.client.send_message(
+            f"✅ <b>Broadcast Sent!</b>\nDelivered to <b>{delivered}</b> user(s){summary_tail}",
+            chat_id=admin_session.record.chat_id,
+            reply_markup=keyboard,
+        )
 
     def _send_users_list(self, session: _BotSession) -> None:
         token = session.record.bot_token
@@ -568,6 +642,27 @@ class SignalBotRunner:
                 primary.client.send_message(reply, chat_id=clicker_chat_id)
                 return
 
+        if data == "cancel_broadcast":
+            admin_id = self._admin_chat_id_for_token(bot_token)
+            if not admin_id or clicker_chat_id != admin_id:
+                _safe_answer("🔒 Admin only.", show_alert=True)
+                return
+            self._pending_broadcasts.pop((bot_token, clicker_chat_id), None)
+            cancel_text = "❌ <b>Broadcast cancelled.</b>"
+            if isinstance(message_id, int):
+                try:
+                    primary.client.edit_message_text(
+                        chat_id=clicker_chat_id,
+                        message_id=message_id,
+                        text=cancel_text,
+                    )
+                except TelegramError:
+                    primary.client.send_message(cancel_text, chat_id=clicker_chat_id)
+            else:
+                primary.client.send_message(cancel_text, chat_id=clicker_chat_id)
+            _safe_answer("Broadcast cancelled.")
+            return
+
     def dispatch_bot_update(
         self,
         update: dict[str, Any],
@@ -653,11 +748,151 @@ class SignalBotRunner:
             return
 
         command = self._parse_action_from_text(text)
+        keyboard = self._keyboard_for_session(target_session)
+        session_key = target_session.record.key
+
+        if session_key in self._pending_broadcasts and self._is_admin_session(target_session):
+            started_mono = self._pending_broadcasts[session_key]
+            if (time.monotonic() - started_mono) >= _PENDING_BROADCAST_TTL_SECONDS:
+                self._pending_broadcasts.pop(session_key, None)
+            elif command == "/cancel":
+                self._pending_broadcasts.pop(session_key, None)
+                target_session.client.send_message(
+                    "❌ <b>Broadcast cancelled.</b>",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+            elif command != "":
+                self._pending_broadcasts.pop(session_key, None)
+            else:
+                self._pending_broadcasts.pop(session_key, None)
+                self._broadcast_admin_message(target_session, text)
+                return
+
         if not command:
             return
 
-        keyboard = self._keyboard_for_session(target_session)
         logger.info("Handling Telegram action: %s (chat_id=%s)", command, chat_id)
+
+        if command == "/cancel":
+            self._pending_broadcasts.pop(session_key, None)
+            target_session.client.send_message(
+                "ℹ️ Nothing to cancel.",
+                chat_id=chat_id,
+                reply_markup=keyboard,
+            )
+            return
+
+        if command in {"/broadcast", "/announce", "/sendall", "/dm", "/msg"}:
+            if not self._is_admin_session(target_session):
+                target_session.client.send_message(
+                    "🔒 Only the bot admin can send user announcements.",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+
+            if command in {"/broadcast", "/announce", "/sendall"}:
+                stripped = text.strip()
+                if stripped == BTN_BROADCAST:
+                    body = ""
+                else:
+                    lstripped = text.lstrip()
+                    first_token = lstripped.split()[0]
+                    body = lstripped[len(first_token):].strip()
+
+                if body:
+                    self._broadcast_admin_message(target_session, body)
+                    return
+
+                recipients = self._broadcast_recipients(target_session)
+                if not recipients:
+                    target_session.client.send_message(
+                        "ℹ️ No other approved users are connected yet (only you, the Admin). "
+                        "Add users via <b>👥 Manage Users</b> or <code>/allow &lt;chat_id&gt;</code> first.",
+                        chat_id=chat_id,
+                        reply_markup=keyboard,
+                    )
+                    return
+
+                self._pending_broadcasts[session_key] = time.monotonic()
+                target_session.client.send_message(
+                    f"📢 <b>Send Message to All Users</b>\n\n"
+                    f"Type and send your announcement now — it will be delivered to all "
+                    f"<b>{len(recipients)}</b> approved user(s).\n\n"
+                    "<i>Tap ❌ Cancel below (or send /cancel) if you change your mind.</i>",
+                    chat_id=chat_id,
+                    reply_markup={
+                        "inline_keyboard": [
+                            [{"text": "❌ Cancel", "callback_data": "cancel_broadcast"}]
+                        ]
+                    },
+                )
+                return
+
+            # /dm or /msg
+            lstripped = text.lstrip()
+            first_token = lstripped.split()[0]
+            rest = lstripped[len(first_token):].strip()
+            dm_parts = rest.split(None, 1)
+            if len(dm_parts) < 2 or not dm_parts[1].strip():
+                target_session.client.send_message(
+                    "Usage: <code>/dm 123456789 Your message here</code>",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+            target_raw, dm_body = dm_parts[0], dm_parts[1]
+            try:
+                target_id = sanitize_and_validate_chat_id(
+                    target_raw,
+                    bot_token=target_session.record.bot_token,
+                )
+            except OnboardingValidationError as exc:
+                target_session.client.send_message(
+                    f"⚠️ {exc}\n<i>Tip: {exc.hint}</i>",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+
+            recipient_session = None
+            with self._lock:
+                recipient_session = self._sessions.get((target_session.record.bot_token, target_id))
+            if recipient_session is None:
+                for candidate in self._broadcast_recipients(target_session):
+                    if str(candidate.record.chat_id) == target_id:
+                        recipient_session = candidate
+                        break
+
+            if recipient_session is None:
+                target_session.client.send_message(
+                    f"⚠️ Chat ID <code>{target_id}</code> is not in your approved users list.",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+
+            try:
+                recipient_session.client.send_message(
+                    format_admin_direct_message(self.config, dm_body),
+                    chat_id=recipient_session.record.chat_id,
+                    reply_markup=self._keyboard_for_session(recipient_session),
+                )
+                target_session.client.send_message(
+                    f"✅ Message sent to <code>{target_id}</code>.",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+            except TelegramError as exc:
+                logger.warning("Admin DM failed for %s: %s", target_id, exc)
+                target_session.client.send_message(
+                    f"⚠️ Could not deliver message to <code>{target_id}</code>: {exc}",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+            return
 
         if command in {"/users", "/allow", "/revoke", "/remove", "/kick"}:
             if not self._is_admin_session(target_session):

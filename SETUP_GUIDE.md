@@ -106,6 +106,7 @@ By default, only your Chat ID can use the bot. To invite specific friends withou
   ```env
   TELEGRAM_CHAT_ID=987654321,111222333,444555666
   ```
+- **Messaging Users (Admin):** Tap **📢 Send to All** on your menu (then type your message and hit Send) to announce updates to every approved user — or send `/broadcast Your message` in one line. To message just one user, send `/dm 123456789 Your message`.
 
 ---
 

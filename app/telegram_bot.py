@@ -30,6 +30,7 @@ BTN_ALERTS_TOGGLE = "🔔 Alerts ON/OFF"
 BTN_BOT_STATUS = "⚙️ Bot Status"
 BTN_HELP_GUIDE = "❓ Help & Guide"
 BTN_MANAGE_USERS = "👥 Manage Users"
+BTN_BROADCAST = "📢 Send to All"
 
 MAIN_MENU_KEYBOARD: dict[str, Any] = {
     "keyboard": [
@@ -45,7 +46,8 @@ ADMIN_MENU_KEYBOARD: dict[str, Any] = {
     "keyboard": [
         [{"text": BTN_LATEST_SIGNAL}, {"text": BTN_WIN_RATE}],
         [{"text": BTN_ALERTS_TOGGLE}, {"text": BTN_BOT_STATUS}],
-        [{"text": BTN_MANAGE_USERS}, {"text": BTN_HELP_GUIDE}],
+        [{"text": BTN_MANAGE_USERS}, {"text": BTN_BROADCAST}],
+        [{"text": BTN_HELP_GUIDE}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,

@@ -116,6 +116,7 @@ By default, your bot stays **locked to you** — strangers cannot read signals o
 3. When they tap **🙋 Request Access**, **you (Admin)** get an instant notification with **✅ Approve** and **❌ Decline** buttons.
 4. Tap **✅ Approve** — they immediately receive the welcome message, menu buttons, and live BUY/SELL alerts!
 5. Anytime later, tap **👥 Manage Users** (or send `/users`) to see approved people, add someone with `/allow 123456789 Friend`, or remove someone with **❌ Remove** (`/revoke 123456789`).
+6. Tap **📢 Send to All** (or send `/broadcast Your message`) to send an announcement to all approved users, or `/dm 123456789 Your message` to message one user directly.
 
 ### Method 2 — Multiple Chat IDs in `.env` / `bot-hosting.net`
 Put comma-separated numeric Chat IDs in `TELEGRAM_CHAT_ID` (and/or `ALLOWED_CHAT_IDS`):
@@ -138,6 +139,7 @@ ENABLE_ACCESS_REQUESTS=true
 | **🔔 Alerts ON/OFF** | `/mute` or `/unmute` | Pause or resume automatic push alerts |
 | **⚙️ Bot Status** | `/status` | Uptime, alert state, last check, and latest signal |
 | **👥 Manage Users** *(Admin)* | `/users`, `/allow <id> [name]`, `/revoke <id>` | View, approve, or remove specific people |
+| **📢 Send to All** *(Admin)* | `/broadcast <msg>`, `/dm <id> <msg>`, `/cancel` | Send an announcement to all approved users (or DM one user) |
 | **❓ Help & Guide** | `/help` or `/start` | Strategy overview and tappable menu |
 
 Each bot ignores commands from anyone not on its approved list (unapproved private users only see the Private Bot / Request Access prompt on `/start` or `/request`).
