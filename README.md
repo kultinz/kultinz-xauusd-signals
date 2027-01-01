@@ -14,6 +14,8 @@ A lightweight, beginner-friendly Telegram alert bot for **XAU/USD (Gold)** signa
 - **High-Confluence Strategy (0–100% Score):** Combines **EMA 9 / 21 / 50**, **ADX(14) + DI**, **RSI(14)**, **MACD(12, 26, 9)**, **candle close confirmation**, and **anti-overextension checks**.
 - **Always Provides Stop Loss, TP1 & TP2:** Every signal response (`BUY`, `SELL`, and `HOLD` reference bias) always shows **Entry**, **Stop Loss (`SL`)**, **Take Profit 1 (`TP1` — high-probability scalp target)**, and **Take Profit 2 (`TP2` — runner target)**.
 - **Market-Closed & Holiday Protection:** Automatically pauses push alerts (and saves Twelve Data API calls) during weekends (Fri 17:00 – Sun 18:00 ET), the daily rollover break (Mon–Thu 17:00–18:00 ET), major holidays (New Year's Day, Good Friday, Christmas Day & Monday-observed holidays), and early-close stale feeds.
+- **Daily & Weekly Performance Recap:** Sends automatic session-close summaries (Mon–Thu daily, Friday/pre-holiday weekly) and supports on-demand **📋 Recap** (`/recap`, `/daily`, `/weekly`).
+- **Beginner Lot Size Calculator:** Tap **🧮 Lot Size** (or `/lot 500 1`) to calculate safe gold/FX lot sizes from the latest Stop Loss with 1-tap balance/risk preset buttons and small-account cent-lot warnings.
 - **Live Historical Win-Rate Tracker:** Tap **📈 Win Rate** (or `/winrate`) to see walk-forward `TP1` and `TP2` hit rates across the recent 200-candle window.
 - **Zero-Tech Self-Service Onboarding:** Every user can connect **their own Telegram Bot Token + Chat ID** using either:
   - the **Visual Web Setup Wizard** (`python main.py --web` or double-click launcher), or
@@ -137,6 +139,8 @@ ENABLE_ACCESS_REQUESTS=true
 | --- | --- | --- |
 | **📊 Latest Signal** | `/signal` or `/price` | Current price, Confidence %, **SL**, **TP1**, and **TP2** |
 | **📈 Win Rate** | `/winrate` or `/stats` | Walk-forward historical TP1/TP2 win rate |
+| **📋 Recap** | `/recap`, `/daily`, `/weekly` | Daily (last 24h) & weekly (last 5 trading days) summary |
+| **🧮 Lot Size** | `/lot [balance] [risk%] [sl]` | Beginner position-size calculator with 1-tap preset buttons |
 | **🔔 Alerts ON/OFF** | `/mute` or `/unmute` | Pause or resume automatic push alerts |
 | **⚙️ Bot Status** | `/status` | Uptime, alert state, last check, and latest signal |
 | **👥 Manage Users** *(Admin)* | `/users`, `/allow <id> [name]`, `/revoke <id>` | View, approve, or remove specific people |
@@ -176,6 +180,10 @@ Each bot ignores commands from anyone not on its approved list (unapproved priva
 | `ENABLE_TELEGRAM_COMMANDS` | `true` | Enable button & command polling |
 | `RESPECT_MARKET_HOURS` | `true` | Skip automated checks & alerts when market is closed (weekends, daily rollover, holidays, stale feed) |
 | `MAX_CANDLE_AGE_MINUTES` | `45` | Max allowed latest candle age during open hours before treating feed as stale (`0` disables; auto-scales to `3× interval`) |
+| `ENABLE_DAILY_RECAP` | `true` | Auto-send Mon–Thu session-close daily performance recap (`17:00 ET`) |
+| `ENABLE_WEEKLY_RECAP` | `true` | Auto-send Friday (or pre-holiday Thursday) weekly performance recap |
+| `RECAP_CANDLE_OUTPUTSIZE` | `800` | Candles fetched for `/recap` & weekly summary (1 API credit) |
+| `LOT_CONTRACT_SIZE` | `100` | Units per `1.00` standard lot (`100` oz gold; auto-detected for XAG/FX/crypto when `100`) |
 | `ENABLE_WEB_PORTAL` | `false` | Auto-enabled when `PORT` env var is set or `--web` is passed |
 | `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `8080` | Web Setup Wizard bind host/port |
 | `CONNECTIONS_FILE` | `data/connected_bots.json` | Local gitignored registry of connected/approved users |

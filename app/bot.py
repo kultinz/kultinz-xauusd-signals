@@ -16,6 +16,8 @@ from app.formatter import (
     format_admin_broadcast_message,
     format_admin_direct_message,
     format_help_message,
+    format_lot_calculation_message,
+    format_performance_recap_message,
     format_private_access_denied_message,
     format_signal_message,
     format_startup_message,
@@ -24,7 +26,21 @@ from app.formatter import (
     format_welcome_test_message,
     format_win_rate_message,
 )
-from app.market_hours import MarketStatus, get_market_status, is_candle_stale
+from app.lot_calculator import (
+    DEFAULT_LOT_BALANCE,
+    DEFAULT_LOT_RISK_PCT,
+    LotCalculatorError,
+    build_lot_calculator_keyboard,
+    calculate_position_size,
+    parse_lot_arguments,
+)
+from app.market_hours import (
+    MarketStatus,
+    get_market_status,
+    is_candle_stale,
+    scheduled_recap_kind,
+    to_ny_time,
+)
 from app.onboarding import (
     BotConnectionStore,
     ConnectedBot,
@@ -32,9 +48,11 @@ from app.onboarding import (
     sanitize_and_validate_chat_id,
 )
 from app.signals import (
+    PerformanceRecap,
     SignalAlertTracker,
     SignalResult,
     StrategyStats,
+    evaluate_performance_recap,
     evaluate_signal,
     evaluate_strategy_win_rate,
 )
@@ -45,7 +63,9 @@ from app.telegram_bot import (
     BTN_BROADCAST,
     BTN_HELP_GUIDE,
     BTN_LATEST_SIGNAL,
+    BTN_LOT_CALCULATOR,
     BTN_MANAGE_USERS,
+    BTN_RECAP,
     BTN_WIN_RATE,
     MAIN_MENU_KEYBOARD,
     TelegramClient,
@@ -84,9 +104,12 @@ class SignalBotRunner:
         self.started_at = datetime.now(timezone.utc)
         self.last_result: SignalResult | None = None
         self.last_stats: StrategyStats | None = None
+        self.last_recap: PerformanceRecap | None = None
         self.last_candles: list[Candle] | None = None
         self.last_checked_at: datetime | None = None
         self._last_checked_monotonic: float | None = None
+        self._last_recap_monotonic: float | None = None
+        self._last_scheduled_recap_key: tuple[str, str] | None = None
         self._next_check_at: float | None = None
         self.alerts_sent = 0
         self.tracker = SignalAlertTracker()
@@ -98,6 +121,8 @@ class SignalBotRunner:
         self._pending_requests: dict[str, tuple[float, str, str]] = {}
         # Maps admin session key (bot_token, chat_id) -> prompt started monotonic time
         self._pending_broadcasts: dict[tuple[str, str], float] = {}
+        # Maps chat_id -> (balance, risk_pct) for the lot-size calculator
+        self._user_lot_prefs: dict[str, tuple[float, float]] = {}
 
         if self.connection_store is not None:
             for record in self.connection_store.list_bots(include_env_config=self.config):
@@ -138,7 +163,9 @@ class SignalBotRunner:
             self.config = new_config
             self.last_candles = None
             self.last_stats = None
+            self.last_recap = None
             self._last_checked_monotonic = None
+            self._last_recap_monotonic = None
             self._next_check_at = time.monotonic()
 
     def register_bot_connection(
@@ -373,12 +400,91 @@ class SignalBotRunner:
                     )
         return result, alerted
 
+    def evaluate_recap(self, use_cache: bool = True) -> PerformanceRecap:
+        """Compute daily/weekly walk-forward performance recap with caching."""
+        with self._lock:
+            ttl = (
+                1800
+                if (self.config.respect_market_hours and not self.current_market_status().is_open)
+                else 300
+            )
+            if (
+                use_cache
+                and self.last_recap is not None
+                and self._last_recap_monotonic is not None
+                and (time.monotonic() - self._last_recap_monotonic) < ttl
+            ):
+                return self.last_recap
+            if self.market_client is None:
+                raise TwelveDataError("Market data API key is not configured yet.")
+
+            outputsize = max(self.config.candle_outputsize, self.config.recap_candle_outputsize)
+            candles = self.market_client.fetch_candles(
+                symbol=self.config.symbol,
+                interval=self.config.candle_interval,
+                outputsize=outputsize,
+            )
+            recap = evaluate_performance_recap(candles, self.config)
+            self.last_recap = recap
+            self._last_recap_monotonic = time.monotonic()
+            return recap
+
+    def maybe_send_scheduled_recap(self, now: datetime | None = None) -> str | None:
+        """Broadcast daily or weekly close recap once per trading session close."""
+        check_now = now or datetime.now(timezone.utc)
+        if self.market_client is None:
+            return None
+        kind = scheduled_recap_kind(self.config.symbol, check_now)
+        if kind is None:
+            return None
+        if kind == "daily" and not self.config.enable_daily_recap:
+            return None
+        if kind == "weekly" and not self.config.enable_weekly_recap:
+            return None
+
+        recap_key = (to_ny_time(check_now).date().isoformat(), kind)
+        if self._last_scheduled_recap_key == recap_key:
+            return None
+
+        recap = self.evaluate_recap(use_cache=False)
+        message = format_performance_recap_message(
+            recap,
+            self.config,
+            mode=kind,
+            market_status=self.current_market_status(check_now),
+        )
+        with self._lock:
+            sessions = list(self._sessions.values())
+        for session in sessions:
+            if not session.record.alerts_enabled:
+                continue
+            try:
+                session.client.send_message(
+                    message,
+                    chat_id=session.record.chat_id,
+                    reply_markup=self._keyboard_for_session(session),
+                )
+            except TelegramError as exc:
+                logger.warning(
+                    "Failed sending %s recap to %s: %s",
+                    kind,
+                    session.record.label or session.record.chat_id,
+                    exc,
+                )
+        self._last_scheduled_recap_key = recap_key
+        logger.info("Sent scheduled %s recap for %s", kind, recap_key[0])
+        return kind
+
     def _parse_action_from_text(self, raw_text: str) -> str:
         stripped = raw_text.strip()
         if stripped == BTN_LATEST_SIGNAL:
             return "/signal"
         if stripped == BTN_WIN_RATE:
             return "/winrate"
+        if stripped == BTN_RECAP:
+            return "/recap"
+        if stripped == BTN_LOT_CALCULATOR:
+            return "/lot"
         if stripped == BTN_ALERTS_TOGGLE:
             return "/toggle_alerts"
         if stripped == BTN_BOT_STATUS:
@@ -707,6 +813,76 @@ class SignalBotRunner:
             else:
                 primary.client.send_message(cancel_text, chat_id=clicker_chat_id)
             _safe_answer("Broadcast cancelled.")
+            return
+
+        if data.startswith(("lot_bal:", "lot_risk:")):
+            if not any(str(s.record.chat_id) == clicker_chat_id for s in token_sessions):
+                _safe_answer("🔒 Private bot.", show_alert=True)
+                return
+            action, raw_val = data.split(":", 1)
+            try:
+                val = float(raw_val)
+            except ValueError:
+                _safe_answer("Invalid selection.", show_alert=True)
+                return
+
+            saved_bal, saved_risk = self._user_lot_prefs.get(
+                clicker_chat_id,
+                (DEFAULT_LOT_BALANCE, DEFAULT_LOT_RISK_PCT),
+            )
+            if action == "lot_bal":
+                if not (1.0 <= val <= 100_000_000.0):
+                    _safe_answer("Invalid balance.", show_alert=True)
+                    return
+                bal, risk = val, saved_risk
+            else:
+                if not (0.1 <= val <= 25.0):
+                    _safe_answer("Invalid risk %.", show_alert=True)
+                    return
+                bal, risk = saved_bal, val
+
+            self._user_lot_prefs[clicker_chat_id] = (bal, risk)
+            try:
+                signal_result = self.evaluate_now(use_cache=True)
+            except (TwelveDataError, ValueError):
+                signal_result = self.last_result
+
+            try:
+                calc = calculate_position_size(
+                    symbol=self.config.symbol,
+                    balance=bal,
+                    risk_pct=risk,
+                    signal=signal_result,
+                    contract_size=self.config.lot_contract_size,
+                )
+            except LotCalculatorError as exc:
+                _safe_answer(str(exc)[:180], show_alert=True)
+                return
+
+            updated_text = format_lot_calculation_message(calc, self.config)
+            updated_markup = build_lot_calculator_keyboard(bal, risk)
+            if isinstance(message_id, int):
+                try:
+                    primary.client.edit_message_text(
+                        chat_id=clicker_chat_id,
+                        message_id=message_id,
+                        text=updated_text,
+                        reply_markup=updated_markup,
+                    )
+                except TelegramError as exc:
+                    if "message is not modified" not in str(exc).lower():
+                        primary.client.send_message(
+                            updated_text,
+                            chat_id=clicker_chat_id,
+                            reply_markup=updated_markup,
+                        )
+            else:
+                primary.client.send_message(
+                    updated_text,
+                    chat_id=clicker_chat_id,
+                    reply_markup=updated_markup,
+                )
+            _safe_answer(f"Updated: ${bal:g} @ {risk:g}% risk")
             return
 
     def dispatch_bot_update(
@@ -1112,6 +1288,86 @@ class SignalBotRunner:
             )
             return
 
+        if command in {"/recap", "/daily", "/weekly"}:
+            mode = "daily" if command == "/daily" else "weekly" if command == "/weekly" else "full"
+            try:
+                recap = self.evaluate_recap(use_cache=True)
+            except (TwelveDataError, ValueError) as exc:
+                logger.warning("Failed to compute %s: %s", command, exc)
+                target_session.client.send_message(
+                    f"⚠️ Could not build the {self.config.symbol} performance recap right now. Please try again shortly.",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+            target_session.client.send_message(
+                format_performance_recap_message(
+                    recap,
+                    self.config,
+                    mode=mode,
+                    market_status=self.current_market_status(),
+                ),
+                chat_id=chat_id,
+                reply_markup=keyboard,
+            )
+            return
+
+        if command in {"/lot", "/lotsize", "/calc", "/position"}:
+            stripped = text.strip()
+            if stripped == BTN_LOT_CALCULATOR:
+                raw_args = ""
+            else:
+                parts = stripped.split(None, 1)
+                raw_args = parts[1].strip() if len(parts) > 1 else ""
+
+            saved_bal, saved_risk = self._user_lot_prefs.get(
+                chat_id,
+                (DEFAULT_LOT_BALANCE, DEFAULT_LOT_RISK_PCT),
+            )
+            try:
+                balance, risk_pct, sl_override = parse_lot_arguments(
+                    raw_args,
+                    default_balance=saved_bal,
+                    default_risk_pct=saved_risk,
+                )
+            except LotCalculatorError as exc:
+                target_session.client.send_message(
+                    f"⚠️ {exc}",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+
+            try:
+                signal_result = self.evaluate_now(use_cache=True)
+            except (TwelveDataError, ValueError):
+                signal_result = self.last_result
+
+            try:
+                calc = calculate_position_size(
+                    symbol=self.config.symbol,
+                    balance=balance,
+                    risk_pct=risk_pct,
+                    signal=signal_result,
+                    sl_override=sl_override,
+                    contract_size=self.config.lot_contract_size,
+                )
+            except LotCalculatorError as exc:
+                target_session.client.send_message(
+                    f"⚠️ {exc}",
+                    chat_id=chat_id,
+                    reply_markup=keyboard,
+                )
+                return
+
+            self._user_lot_prefs[chat_id] = (balance, risk_pct)
+            target_session.client.send_message(
+                format_lot_calculation_message(calc, self.config),
+                chat_id=chat_id,
+                reply_markup=build_lot_calculator_keyboard(balance, risk_pct),
+            )
+            return
+
         if command in {"/signal", "/price"}:
             try:
                 result = self.evaluate_now(use_cache=True)
@@ -1261,6 +1517,10 @@ class SignalBotRunner:
                     self.run_scheduled_check(dry_run=False)
                 except (TwelveDataError, TelegramError, ValueError) as exc:
                     logger.error("Scheduled check failed: %s", exc)
+                try:
+                    self.maybe_send_scheduled_recap()
+                except (TwelveDataError, TelegramError, ValueError) as exc:
+                    logger.error("Scheduled recap failed: %s", exc)
                 self._next_check_at = time.monotonic() + self.config.check_interval_seconds
 
             remaining = (

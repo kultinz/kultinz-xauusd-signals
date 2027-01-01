@@ -69,6 +69,9 @@ Click this link to pre-fill the deployment automatically:
 | `ENABLE_ACCESS_REQUESTS` *(optional)* | Show **🙋 Request Access** to unapproved private users (`true` by default) | `true` |
 | `RESPECT_MARKET_HOURS` *(optional)* | Pause automated checks & alerts when XAU/USD is closed (`true` by default) | `true` |
 | `MAX_CANDLE_AGE_MINUTES` *(optional)* | Skip alerts if the latest candle is stale/frozen (`45` by default; `0` disables) | `45` |
+| `ENABLE_DAILY_RECAP` / `ENABLE_WEEKLY_RECAP` *(optional)* | Auto-send Mon–Thu daily and Friday weekly session-close recaps (`true` by default) | `true` |
+| `RECAP_CANDLE_OUTPUTSIZE` *(optional)* | Candles analyzed for `/recap` & weekly summary (`800` by default) | `800` |
+| `LOT_CONTRACT_SIZE` *(optional)* | Units per `1.00` standard lot for `/lot` (`100` oz for gold) | `100` |
 
 > **Tip (No Restarts Needed):** Anyone else who taps **START** on your bot stays blocked until you tap **✅ Approve** on their access request notification (or run `/allow <chat_id>` in Telegram). Tap **👥 Manage Users** anytime to remove someone.
 

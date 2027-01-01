@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 import html
 
 from app.config import BotConfig
+from app.lot_calculator import LotCalculation
 from app.market_hours import MarketStatus
-from app.signals import SignalResult, StrategyStats
+from app.signals import PerformanceRecap, RecapWindowStats, SignalResult, StrategyStats
 
 _ACTION_EMOJI = {
     "BUY": "🟢",
@@ -270,6 +271,8 @@ def format_help_message(config: BotConfig) -> str:
             "<b>Tap the buttons below (no commands to memorize!):</b>",
             "• <b>📊 Latest Signal</b> (<code>/signal</code>) — Price, SL, TP1 & TP2 now",
             "• <b>📈 Win Rate</b> (<code>/winrate</code>) — Recent historical accuracy stats",
+            "• <b>📋 Recap</b> (<code>/recap</code>, <code>/daily</code>, <code>/weekly</code>) — Daily & weekly summary",
+            "• <b>🧮 Lot Size</b> (<code>/lot 500 1</code>) — Safe position size calculator",
             "• <b>🔔 Alerts ON/OFF</b> (<code>/mute</code> / <code>/unmute</code>) — Pause or resume alerts",
             "• <b>⚙️ Bot Status</b> (<code>/status</code>) — Uptime & last check",
             "• <b>❓ Help & Guide</b> (<code>/help</code>) — Show this guide",
@@ -444,3 +447,158 @@ def format_admin_direct_message(config: BotConfig, body: str) -> str:
     symbol = html.escape(config.symbol)
     safe_body = html.escape(body.strip())
     return f"📩 <b>Message from {symbol} Bot Admin</b>\n\n{safe_body}"
+
+
+def _format_recap_section(title: str, stats: RecapWindowStats, is_gold: bool) -> list[str]:
+    if stats.total_signals == 0:
+        return [
+            f"<b>{title}</b> ({html.escape(stats.label)})",
+            "• No signals triggered in this window.",
+        ]
+
+    sign = "+" if stats.net_tp1_points >= 0 else "-"
+    move_abs = abs(stats.net_tp1_points)
+    unit_suffix = "/oz" if is_gold else " pts"
+    lot_note = f" ({sign}${move_abs:.2f} on 0.01 lot)" if is_gold else ""
+    return [
+        f"<b>{title}</b> ({html.escape(stats.label)})",
+        f"• <b>Signals Triggered:</b> {stats.total_signals} ({stats.buy_signals} BUY / {stats.sell_signals} SELL)",
+        (
+            f"• <b>TP1 Win Rate:</b> <code>{stats.tp1_win_rate:.1f}%</code> "
+            f"({stats.tp1_wins}W / {stats.losses}L, {stats.open_signals} open)"
+        ),
+        f"• <b>TP2 Runner Hits:</b> {stats.tp2_wins} / {stats.closed_signals} closed",
+        f"• <b>Net Move (TP1 vs SL):</b> <code>{sign}${move_abs:.2f}{unit_suffix}</code>{lot_note}",
+    ]
+
+
+def format_performance_recap_message(
+    recap: PerformanceRecap,
+    config: BotConfig,
+    mode: str = "full",
+    market_status: MarketStatus | None = None,
+) -> str:
+    """Format a daily/weekly walk-forward performance recap for Telegram."""
+    symbol = html.escape(recap.symbol)
+    interval = html.escape(recap.interval)
+    is_gold = recap.symbol.strip().upper().startswith("XAU")
+
+    if mode == "daily":
+        header = f"📋 <b>{symbol} ({interval}) Daily Close Recap</b>"
+    elif mode == "weekly":
+        header = f"🏆 <b>{symbol} ({interval}) Weekly Performance Recap</b>"
+    else:
+        header = f"📋 <b>{symbol} ({interval}) Performance Recap</b>"
+
+    lines = [
+        header,
+        f"<i>Latest Price:</i> <code>{recap.latest_price:.2f}</code> • <i>Candle:</i> {_fmt_utc(recap.latest_candle_time)}",
+    ]
+    if market_status is not None and not market_status.is_open:
+        reopen = (
+            f" • <b>Reopens:</b> {_fmt_utc(market_status.next_open_utc)}"
+            if market_status.next_open_utc is not None
+            else ""
+        )
+        lines.append(f"⏸ <b>Market Closed:</b> {html.escape(market_status.reason)}{reopen}")
+
+    daily_lines = _format_recap_section("Daily Summary", recap.daily, is_gold)
+    weekly_lines = _format_recap_section("Weekly Summary", recap.weekly, is_gold)
+
+    lines.append("")
+    if mode == "weekly":
+        lines.extend(weekly_lines)
+        lines.append("")
+        lines.extend(daily_lines)
+    else:
+        lines.extend(daily_lines)
+        lines.append("")
+        lines.extend(weekly_lines)
+
+    lines.extend(
+        [
+            "",
+            f"<i>Simulated walk-forward across {recap.evaluated_candles} candles (conservative SL-first tie-break). "
+            "Not financial advice — past performance never guarantees future results.</i>",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def format_lot_calculation_message(calc: LotCalculation, config: BotConfig) -> str:
+    """Format beginner-friendly position / lot size calculator output."""
+    symbol = html.escape(calc.symbol)
+    lines = [
+        f"🧮 <b>{symbol} Safe Lot Size Calculator</b>",
+        "",
+        f"• <b>Account Balance:</b> <code>${calc.balance:,.2f}</code>",
+        (
+            f"• <b>Target Risk:</b> <code>{calc.risk_pct:g}%</code> "
+            f"(<code>${calc.target_risk_amount:,.2f}</code> max loss)"
+        ),
+    ]
+
+    if calc.entry_price is not None and calc.stop_loss_price is not None:
+        action_note = f" ({html.escape(calc.signal_action)})" if calc.signal_action else ""
+        lines.append(
+            f"• <b>Setup{action_note}:</b> Entry <code>{calc.entry_price:.2f}</code> → "
+            f"SL <code>{calc.stop_loss_price:.2f}</code> (<code>${calc.sl_distance:.2f}</code> distance)"
+        )
+    elif calc.entry_price is not None:
+        lines.append(
+            f"• <b>Custom SL Distance:</b> <code>${calc.sl_distance:.2f}</code> "
+            f"(live price <code>{calc.entry_price:.2f}</code>)"
+        )
+    else:
+        lines.append(f"• <b>Custom SL Distance:</b> <code>${calc.sl_distance:.2f}</code>")
+
+    lines.extend(
+        [
+            "",
+            (
+                f"✅ <b>Recommended Lot Size:</b> <code>{calc.recommended_lots:.2f} lots</code> "
+                f"<i>(1.00 lot = {calc.contract_size:g} units)</i>"
+            ),
+            (
+                f"• <b>Risk if SL Hits:</b> <code>-${calc.actual_risk_amount:,.2f}</code> "
+                f"(<code>{calc.actual_risk_pct:.2f}%</code> of balance)"
+            ),
+        ]
+    )
+
+    if calc.tp1_profit_amount is not None and calc.tp1_price is not None:
+        lines.append(
+            f"• <b>Profit at TP1 (<code>{calc.tp1_price:.2f}</code>):</b> "
+            f"<code>+${calc.tp1_profit_amount:,.2f}</code>"
+        )
+    if calc.tp2_profit_amount is not None and calc.tp2_price is not None:
+        lines.append(
+            f"• <b>Profit at TP2 (<code>{calc.tp2_price:.2f}</code>):</b> "
+            f"<code>+${calc.tp2_profit_amount:,.2f}</code>"
+        )
+
+    if calc.below_min_lot:
+        lines.extend(
+            [
+                "",
+                (
+                    f"⚠️ <b>Small-Account Warning:</b> Standard broker minimum is <code>0.01 lot</code>, "
+                    f"which risks <b>${calc.actual_risk_amount:,.2f} ({calc.actual_risk_pct:.1f}% of your balance)</b> "
+                    f"instead of {calc.risk_pct:g}%."
+                ),
+                (
+                    f"💡 <b>Cent Account Option:</b> Use <code>{calc.cent_lots:.2f} cent lots</code> "
+                    "(or widen balance / lower SL distance) to stay within your target risk."
+                ),
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "<i>Tap a Balance or Risk % button below to recalculate instantly, "
+            "or send <code>/lot 350 1.5</code> (or <code>/lot 500 1 4.50</code>) for custom numbers.</i>",
+            "<i>Estimate only — broker contract sizes and spreads may vary / not financial advice.</i>",
+        ]
+    )
+    return "\n".join(lines)

@@ -86,6 +86,10 @@ class BotConfig:
     enable_access_requests: bool = True
     respect_market_hours: bool = True
     max_candle_age_minutes: int = 45
+    enable_daily_recap: bool = True
+    enable_weekly_recap: bool = True
+    recap_candle_outputsize: int = 800
+    lot_contract_size: float = 100.0
 
     def __post_init__(self) -> None:
         if self.telegram_chat_ids:
@@ -329,6 +333,10 @@ def load_config(
     enable_telegram_commands = _parse_bool("ENABLE_TELEGRAM_COMMANDS", True)
     respect_market_hours = _parse_bool("RESPECT_MARKET_HOURS", True)
     max_candle_age_minutes = _parse_int("MAX_CANDLE_AGE_MINUTES", 45)
+    enable_daily_recap = _parse_bool("ENABLE_DAILY_RECAP", True)
+    enable_weekly_recap = _parse_bool("ENABLE_WEEKLY_RECAP", True)
+    recap_candle_outputsize = _parse_int("RECAP_CANDLE_OUTPUTSIZE", 800)
+    lot_contract_size = _parse_float("LOT_CONTRACT_SIZE", 100.0)
     log_level = (os.getenv("LOG_LEVEL", "INFO").strip() or "INFO").upper()
 
     if candle_interval not in SUPPORTED_INTERVALS:
@@ -425,6 +433,15 @@ def load_config(
         raise ConfigError(
             f"MAX_CANDLE_AGE_MINUTES must be >= 0, got {max_candle_age_minutes}."
         )
+    if recap_candle_outputsize < min_outputsize or recap_candle_outputsize > 5000:
+        raise ConfigError(
+            f"RECAP_CANDLE_OUTPUTSIZE must be between {min_outputsize} and 5000, "
+            f"got {recap_candle_outputsize}."
+        )
+    if lot_contract_size <= 0:
+        raise ConfigError(
+            f"LOT_CONTRACT_SIZE must be > 0, got {lot_contract_size}."
+        )
 
     return BotConfig(
         twelve_data_api_key=twelve_data_api_key,
@@ -464,4 +481,8 @@ def load_config(
         enable_access_requests=enable_access_requests,
         respect_market_hours=respect_market_hours,
         max_candle_age_minutes=max_candle_age_minutes,
+        enable_daily_recap=enable_daily_recap,
+        enable_weekly_recap=enable_weekly_recap,
+        recap_candle_outputsize=recap_candle_outputsize,
+        lot_contract_size=lot_contract_size,
     )

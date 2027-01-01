@@ -231,6 +231,24 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 load_config()
 
+    def test_recap_and_lot_config_defaults_and_validation(self) -> None:
+        with patch.dict(os.environ, _BASE_ENV, clear=True):
+            cfg = load_config()
+        self.assertTrue(cfg.enable_daily_recap)
+        self.assertTrue(cfg.enable_weekly_recap)
+        self.assertEqual(cfg.recap_candle_outputsize, 800)
+        self.assertEqual(cfg.lot_contract_size, 100.0)
+
+        env_bad_contract = {**_BASE_ENV, "LOT_CONTRACT_SIZE": "0"}
+        with patch.dict(os.environ, env_bad_contract, clear=True):
+            with self.assertRaises(ConfigError):
+                load_config()
+
+        env_bad_recap = {**_BASE_ENV, "RECAP_CANDLE_OUTPUTSIZE": "20"}
+        with patch.dict(os.environ, env_bad_recap, clear=True):
+            with self.assertRaises(ConfigError):
+                load_config()
+
 
 if __name__ == "__main__":
     unittest.main()

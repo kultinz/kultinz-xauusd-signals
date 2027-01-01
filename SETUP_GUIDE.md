@@ -88,9 +88,11 @@ The bot asks one question at a time, validates each answer, auto-detects your Ch
 ### Step 4: Verify With a Live Test Message
 
 1. On **bot-hosting.net**, click **Start** and check the **Console** tab (or click **Send Test Alert & Connect My Bot** in the Web Setup Wizard).
-2. Check Telegram — you should receive your welcome / online message with **5 tappable buttons** at the bottom of your screen:
+2. Check Telegram — you should receive your welcome / online message with **tappable buttons** at the bottom of your screen:
    - **📊 Latest Signal** — current XAU/USD price, Confluence %, **SL**, **TP1**, and **TP2**
    - **📈 Win Rate** — live walk-forward historical accuracy stats
+   - **📋 Recap** — daily & weekly performance recap (also sent automatically at session close)
+   - **🧮 Lot Size** — beginner position-size calculator with 1-tap balance/risk buttons (or `/lot 500 1`)
    - **🔔 Alerts ON/OFF** — pause or resume automatic push alerts
    - **⚙️ Bot Status** — uptime, last check, and alert status
    - **❓ Help & Guide** — strategy overview and quick tips

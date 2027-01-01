@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app.config import BotConfig
 from app.twelvedata import Candle
@@ -235,6 +235,37 @@ class StrategyStats:
     evaluated_candles: int
 
 
+@dataclass(frozen=True)
+class RecapWindowStats:
+    """Aggregated signal performance for one recap window (e.g., daily or weekly)."""
+
+    label: str
+    total_signals: int
+    buy_signals: int
+    sell_signals: int
+    closed_signals: int
+    tp1_wins: int
+    tp2_wins: int
+    losses: int
+    open_signals: int
+    tp1_win_rate: float
+    tp2_win_rate: float
+    net_tp1_points: float
+
+
+@dataclass(frozen=True)
+class PerformanceRecap:
+    """Daily and weekly walk-forward performance recap snapshot."""
+
+    symbol: str
+    interval: str
+    daily: RecapWindowStats
+    weekly: RecapWindowStats
+    evaluated_candles: int
+    latest_price: float
+    latest_candle_time: datetime
+
+
 def _min_candles_required(config: BotConfig) -> int:
     return (
         max(
@@ -420,45 +451,26 @@ def _score_confluence(
     return bull_score, tuple(bull_checks), bear_score, tuple(bear_checks)
 
 
-def evaluate_signal(candles: list[Candle], config: BotConfig) -> SignalResult:
-    """Evaluate BUY/SELL/HOLD using high-confluence filters and ALWAYS compute SL/TP1/TP2."""
-    min_required = _min_candles_required(config)
-    if len(candles) < min_required:
-        raise ValueError(
-            f"Need at least {min_required} candles to evaluate signal, got {len(candles)}."
-        )
-
-    closes = [candle.close for candle in candles]
-    ema_fast_series = calculate_ema(closes, config.ema_fast_period)
-    ema_slow_series = calculate_ema(closes, config.ema_slow_period)
-    ema_trend_series = calculate_ema(closes, config.ema_trend_period)
-    rsi_series = calculate_rsi(closes, config.rsi_period)
-    atr_series = calculate_atr(candles, config.atr_period)
-    macd_line_s, macd_sig_s, macd_hist_s = calculate_macd(
-        closes,
-        fast=config.macd_fast_period,
-        slow=config.macd_slow_period,
-        signal=config.macd_signal_period,
-    )
-    adx_s, plus_di_s, minus_di_s = calculate_adx(candles, period=config.adx_period)
-
-    latest = candles[-1]
+def _build_signal_from_snapshot(
+    window_candles: list[Candle],
+    ema_fast: float,
+    ema_slow: float,
+    ema_trend: float,
+    prev_ema_fast: float,
+    prev_ema_slow: float,
+    rsi: float,
+    atr: float,
+    macd_line: float,
+    macd_sig: float,
+    macd_hist: float,
+    prev_macd_hist: float,
+    adx: float,
+    plus_di: float,
+    minus_di: float,
+    config: BotConfig,
+) -> SignalResult:
+    latest = window_candles[-1]
     price = latest.close
-    ema_fast = ema_fast_series[-1]
-    ema_slow = ema_slow_series[-1]
-    ema_trend = ema_trend_series[-1]
-    prev_ema_fast = ema_fast_series[-2]
-    prev_ema_slow = ema_slow_series[-2]
-    rsi = rsi_series[-1]
-    atr = atr_series[-1]
-    macd_line = macd_line_s[-1]
-    macd_sig = macd_sig_s[-1]
-    macd_hist = macd_hist_s[-1]
-    prev_macd_hist = macd_hist_s[-2]
-    adx = adx_s[-1]
-    plus_di = plus_di_s[-1]
-    minus_di = minus_di_s[-1]
-
     bullish_crossover = prev_ema_fast <= prev_ema_slow and ema_fast > ema_slow
     bearish_crossover = prev_ema_fast >= prev_ema_slow and ema_fast < ema_slow
 
@@ -499,7 +511,7 @@ def evaluate_signal(candles: list[Candle], config: BotConfig) -> SignalResult:
     )
 
     if buy_eligible:
-        sl, tp1, tp2 = _compute_sl_tp(candles, "BULLISH", atr, config)
+        sl, tp1, tp2 = _compute_sl_tp(window_candles, "BULLISH", atr, config)
         cross_note = "fresh bullish crossover" if bullish_crossover else "bullish trend continuation"
         return SignalResult(
             symbol=config.symbol,
@@ -530,7 +542,7 @@ def evaluate_signal(candles: list[Candle], config: BotConfig) -> SignalResult:
         )
 
     if sell_eligible:
-        sl, tp1, tp2 = _compute_sl_tp(candles, "BEARISH", atr, config)
+        sl, tp1, tp2 = _compute_sl_tp(window_candles, "BEARISH", atr, config)
         cross_note = "fresh bearish crossover" if bearish_crossover else "bearish trend continuation"
         return SignalResult(
             symbol=config.symbol,
@@ -563,7 +575,7 @@ def evaluate_signal(candles: list[Candle], config: BotConfig) -> SignalResult:
     bias = "BULLISH" if bull_score >= bear_score else "BEARISH"
     confidence = max(bull_score, bear_score)
     checks = bull_checks if bias == "BULLISH" else bear_checks
-    sl, tp1, tp2 = _compute_sl_tp(candles, bias, atr, config)
+    sl, tp1, tp2 = _compute_sl_tp(window_candles, bias, atr, config)
 
     # Provide a specific, plain-English reason for waiting.
     if bias == "BULLISH":
@@ -669,6 +681,157 @@ def evaluate_signal(candles: list[Candle], config: BotConfig) -> SignalResult:
     )
 
 
+def evaluate_signal(candles: list[Candle], config: BotConfig) -> SignalResult:
+    """Evaluate BUY/SELL/HOLD using high-confluence filters and ALWAYS compute SL/TP1/TP2."""
+    min_required = _min_candles_required(config)
+    if len(candles) < min_required:
+        raise ValueError(
+            f"Need at least {min_required} candles to evaluate signal, got {len(candles)}."
+        )
+
+    closes = [candle.close for candle in candles]
+    ema_fast_series = calculate_ema(closes, config.ema_fast_period)
+    ema_slow_series = calculate_ema(closes, config.ema_slow_period)
+    ema_trend_series = calculate_ema(closes, config.ema_trend_period)
+    rsi_series = calculate_rsi(closes, config.rsi_period)
+    atr_series = calculate_atr(candles, config.atr_period)
+    macd_line_s, macd_sig_s, macd_hist_s = calculate_macd(
+        closes,
+        fast=config.macd_fast_period,
+        slow=config.macd_slow_period,
+        signal=config.macd_signal_period,
+    )
+    adx_s, plus_di_s, minus_di_s = calculate_adx(candles, period=config.adx_period)
+
+    return _build_signal_from_snapshot(
+        window_candles=candles[-5:],
+        ema_fast=ema_fast_series[-1],
+        ema_slow=ema_slow_series[-1],
+        ema_trend=ema_trend_series[-1],
+        prev_ema_fast=ema_fast_series[-2],
+        prev_ema_slow=ema_slow_series[-2],
+        rsi=rsi_series[-1],
+        atr=atr_series[-1],
+        macd_line=macd_line_s[-1],
+        macd_sig=macd_sig_s[-1],
+        macd_hist=macd_hist_s[-1],
+        prev_macd_hist=macd_hist_s[-2],
+        adx=adx_s[-1],
+        plus_di=plus_di_s[-1],
+        minus_di=minus_di_s[-1],
+        config=config,
+    )
+
+
+def _walk_forward_signals(
+    candles: list[Candle],
+    config: BotConfig,
+    include_latest_bar: bool = False,
+) -> list[tuple[int, SignalResult]]:
+    """Compute historical SignalResult objects in O(N) by precomputing indicator series once."""
+    n = len(candles)
+    min_required = _min_candles_required(config)
+    stop = n + 1 if include_latest_bar else n
+    if n < min_required or stop <= min_required:
+        return []
+
+    closes = [candle.close for candle in candles]
+    ema_fast_s = calculate_ema(closes, config.ema_fast_period)
+    ema_slow_s = calculate_ema(closes, config.ema_slow_period)
+    ema_trend_s = calculate_ema(closes, config.ema_trend_period)
+    rsi_s = calculate_rsi(closes, config.rsi_period)
+    atr_s = calculate_atr(candles, config.atr_period)
+    macd_line_s, macd_sig_s, macd_hist_s = calculate_macd(
+        closes,
+        fast=config.macd_fast_period,
+        slow=config.macd_slow_period,
+        signal=config.macd_signal_period,
+    )
+    adx_s, plus_di_s, minus_di_s = calculate_adx(candles, period=config.adx_period)
+
+    off_ef = n - len(ema_fast_s)
+    off_es = n - len(ema_slow_s)
+    off_et = n - len(ema_trend_s)
+    off_rsi = n - len(rsi_s)
+    off_atr = n - len(atr_s)
+    off_ml = n - len(macd_line_s)
+    off_ms = n - len(macd_sig_s)
+    off_mh = n - len(macd_hist_s)
+    off_adx = n - len(adx_s)
+    off_pdi = n - len(plus_di_s)
+    off_mdi = n - len(minus_di_s)
+
+    results: list[tuple[int, SignalResult]] = []
+    for end in range(min_required, stop):
+        idx = end - 1
+        sig = _build_signal_from_snapshot(
+            window_candles=candles[max(0, end - 5) : end],
+            ema_fast=ema_fast_s[idx - off_ef],
+            ema_slow=ema_slow_s[idx - off_es],
+            ema_trend=ema_trend_s[idx - off_et],
+            prev_ema_fast=ema_fast_s[idx - off_ef - 1],
+            prev_ema_slow=ema_slow_s[idx - off_es - 1],
+            rsi=rsi_s[idx - off_rsi],
+            atr=atr_s[idx - off_atr],
+            macd_line=macd_line_s[idx - off_ml],
+            macd_sig=macd_sig_s[idx - off_ms],
+            macd_hist=macd_hist_s[idx - off_mh],
+            prev_macd_hist=macd_hist_s[idx - off_mh - 1],
+            adx=adx_s[idx - off_adx],
+            plus_di=plus_di_s[idx - off_pdi],
+            minus_di=minus_di_s[idx - off_mdi],
+            config=config,
+        )
+        results.append((end, sig))
+    return results
+
+
+def _simulate_trade_outcome(
+    result: SignalResult,
+    future_bars: list[Candle],
+) -> tuple[bool, bool, bool]:
+    """Simulate TP1 (breakeven runner), TP2, and SL with conservative SL-first tie-break."""
+    hit_tp1 = False
+    hit_tp2 = False
+    hit_sl = False
+    entry_price = result.price
+
+    for bar in future_bars:
+        if result.action == "BUY":
+            if not hit_tp1:
+                if bar.low <= result.stop_loss:
+                    hit_sl = True
+                    break
+                if bar.high >= result.take_profit:
+                    hit_tp1 = True
+                    if bar.high >= result.take_profit_2:
+                        hit_tp2 = True
+                        break
+            else:
+                if bar.low <= entry_price:
+                    break
+                if bar.high >= result.take_profit_2:
+                    hit_tp2 = True
+                    break
+        else:
+            if not hit_tp1:
+                if bar.high >= result.stop_loss:
+                    hit_sl = True
+                    break
+                if bar.low <= result.take_profit:
+                    hit_tp1 = True
+                    if bar.low <= result.take_profit_2:
+                        hit_tp2 = True
+                        break
+            else:
+                if bar.high >= entry_price:
+                    break
+                if bar.low <= result.take_profit_2:
+                    hit_tp2 = True
+                    break
+    return hit_tp1, hit_tp2, hit_sl
+
+
 class SignalAlertTracker:
     """Suppresses HOLD spam and duplicate BUY/SELL alerts within the same EMA trend wave."""
 
@@ -727,57 +890,17 @@ def evaluate_strategy_win_rate(
     losses = 0
     open_signals = 0
 
-    for idx in range(min_required, len(candles)):
-        result = evaluate_signal(candles[:idx], config)
+    for end, result in _walk_forward_signals(candles, config, include_latest_bar=False):
         if not tracker.should_alert(result):
             continue
 
         total_signals += 1
-        future_bars = candles[idx : min(len(candles), idx + max_hold_bars)]
+        future_bars = candles[end : min(len(candles), end + max_hold_bars)]
         if not future_bars:
             open_signals += 1
             continue
 
-        hit_tp1 = False
-        hit_tp2 = False
-        hit_sl = False
-        entry_price = result.price
-
-        for bar in future_bars:
-            if result.action == "BUY":
-                if not hit_tp1:
-                    # Conservative tie-break: if one candle hits both SL and TP1, count SL first.
-                    if bar.low <= result.stop_loss:
-                        hit_sl = True
-                        break
-                    if bar.high >= result.take_profit:
-                        hit_tp1 = True
-                        if bar.high >= result.take_profit_2:
-                            hit_tp2 = True
-                            break
-                else:
-                    if bar.low <= entry_price:
-                        break
-                    if bar.high >= result.take_profit_2:
-                        hit_tp2 = True
-                        break
-            else:
-                if not hit_tp1:
-                    if bar.high >= result.stop_loss:
-                        hit_sl = True
-                        break
-                    if bar.low <= result.take_profit:
-                        hit_tp1 = True
-                        if bar.low <= result.take_profit_2:
-                            hit_tp2 = True
-                            break
-                else:
-                    if bar.high >= entry_price:
-                        break
-                    if bar.low <= result.take_profit_2:
-                        hit_tp2 = True
-                        break
-
+        hit_tp1, hit_tp2, hit_sl = _simulate_trade_outcome(result, future_bars)
         if hit_tp1:
             tp1_wins += 1
             if hit_tp2:
@@ -801,4 +924,82 @@ def evaluate_strategy_win_rate(
         tp1_win_rate=tp1_rate,
         tp2_win_rate=tp2_rate,
         evaluated_candles=len(candles),
+    )
+
+
+def _aggregate_recap_window(
+    label: str,
+    records: list[tuple[SignalResult, bool, bool, bool]],
+) -> RecapWindowStats:
+    total = len(records)
+    buy_signals = sum(1 for r, _, _, _ in records if r.action == "BUY")
+    sell_signals = sum(1 for r, _, _, _ in records if r.action == "SELL")
+    tp1_wins = sum(1 for _, tp1, _, _ in records if tp1)
+    tp2_wins = sum(1 for _, tp1, tp2, _ in records if tp1 and tp2)
+    losses = sum(1 for _, tp1, _, sl in records if (not tp1) and sl)
+    open_signals = total - tp1_wins - losses
+    closed = tp1_wins + losses
+    tp1_rate = round((tp1_wins / closed) * 100.0, 1) if closed > 0 else 0.0
+    tp2_rate = round((tp2_wins / closed) * 100.0, 1) if closed > 0 else 0.0
+    net_points = 0.0
+    for res, tp1, _, sl in records:
+        if tp1:
+            net_points += abs(res.take_profit - res.price)
+        elif sl:
+            net_points -= abs(res.price - res.stop_loss)
+    return RecapWindowStats(
+        label=label,
+        total_signals=total,
+        buy_signals=buy_signals,
+        sell_signals=sell_signals,
+        closed_signals=closed,
+        tp1_wins=tp1_wins,
+        tp2_wins=tp2_wins,
+        losses=losses,
+        open_signals=open_signals,
+        tp1_win_rate=tp1_rate,
+        tp2_win_rate=tp2_rate,
+        net_tp1_points=round(net_points, 2),
+    )
+
+
+def evaluate_performance_recap(
+    candles: list[Candle],
+    config: BotConfig,
+    max_hold_bars: int = 24,
+) -> PerformanceRecap:
+    """Compute daily (last 24h) and weekly (last 5 trading days / 7d) walk-forward recaps."""
+    min_required = _min_candles_required(config)
+    if len(candles) < min_required:
+        raise ValueError(
+            f"Need at least {min_required} candles to build performance recap, got {len(candles)}."
+        )
+
+    tracker = SignalAlertTracker()
+    outcomes: list[tuple[SignalResult, bool, bool, bool]] = []
+    for end, result in _walk_forward_signals(candles, config, include_latest_bar=True):
+        if not tracker.should_alert(result):
+            continue
+        future_bars = candles[end : min(len(candles), end + max_hold_bars)]
+        if not future_bars:
+            outcomes.append((result, False, False, False))
+            continue
+        hit_tp1, hit_tp2, hit_sl = _simulate_trade_outcome(result, future_bars)
+        outcomes.append((result, hit_tp1, hit_tp2, hit_sl))
+
+    latest = candles[-1]
+    daily_cutoff = latest.timestamp - timedelta(hours=24)
+    weekly_cutoff = latest.timestamp - timedelta(days=7)
+
+    daily_records = [item for item in outcomes if item[0].candle_time > daily_cutoff]
+    weekly_records = [item for item in outcomes if item[0].candle_time > weekly_cutoff]
+
+    return PerformanceRecap(
+        symbol=config.symbol,
+        interval=config.candle_interval,
+        daily=_aggregate_recap_window("Last 24h Session", daily_records),
+        weekly=_aggregate_recap_window("Last 5 Trading Days", weekly_records),
+        evaluated_candles=len(candles),
+        latest_price=latest.close,
+        latest_candle_time=latest.timestamp,
     )

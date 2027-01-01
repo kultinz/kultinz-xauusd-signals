@@ -214,3 +214,35 @@ def is_candle_stale(
         return False
     effective_max_age = max(max_age_minutes, interval_to_minutes(interval) * 3)
     return (utc_now - candle_utc) > timedelta(minutes=effective_max_age)
+
+
+def to_ny_time(now_utc: datetime | None = None) -> datetime:
+    """Convert a UTC timestamp (default: now) into America/New_York time with DST fallback."""
+    utc_now = _ensure_utc(now_utc) if now_utc is not None else datetime.now(timezone.utc)
+    return _utc_to_ny(utc_now)
+
+
+def scheduled_recap_kind(
+    symbol: str = "XAU/USD",
+    now_utc: datetime | None = None,
+) -> str | None:
+    """Return 'weekly', 'daily', or None if `now_utc` falls inside the session close recap window."""
+    utc_now = _ensure_utc(now_utc) if now_utc is not None else datetime.now(timezone.utc)
+    if _is_24_7_crypto(symbol):
+        if utc_now.hour == 0:
+            return "weekly" if utc_now.weekday() == 0 else "daily"
+        return None
+
+    ny_dt = _utc_to_ny(utc_now)
+    if ny_dt.weekday() not in {0, 1, 2, 3, 4} or ny_dt.hour != 17:
+        return None
+    if _full_close_holiday_name(ny_dt.date()) is not None:
+        return None
+    if ny_dt.weekday() == 4:
+        return "weekly"
+    if (
+        ny_dt.weekday() == 3
+        and _full_close_holiday_name(ny_dt.date() + timedelta(days=1)) is not None
+    ):
+        return "weekly"
+    return "daily"
