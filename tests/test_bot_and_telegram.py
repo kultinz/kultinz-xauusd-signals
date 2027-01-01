@@ -156,10 +156,13 @@ class TelegramAndBotTests(unittest.TestCase):
         market.fetch_candles.return_value = _sample_buy_candles()
         telegram = MagicMock()
         runner = SignalBotRunner(_make_config(), market, telegram)
+        open_now = datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
 
-        result1, alerted1 = runner.run_scheduled_check()
-        result2, alerted2 = runner.run_scheduled_check()
+        result1, alerted1 = runner.run_scheduled_check(now=open_now)
+        result2, alerted2 = runner.run_scheduled_check(now=open_now)
 
+        self.assertIsNotNone(result1)
+        self.assertIsNotNone(result2)
         self.assertEqual(result1.action, "BUY")
         self.assertTrue(alerted1)
         self.assertEqual(result2.action, "BUY")
@@ -186,8 +189,11 @@ class TelegramAndBotTests(unittest.TestCase):
 
             with patch("app.bot.TelegramClient", side_effect=[failing_client, ok_client]):
                 runner = SignalBotRunner(config=config, market_client=market, connection_store=store)
-                result, alerted = runner.run_scheduled_check()
+                result, alerted = runner.run_scheduled_check(
+                    now=datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
+                )
 
+            self.assertIsNotNone(result)
             self.assertEqual(result.action, "BUY")
             self.assertTrue(alerted)
             self.assertEqual(runner.alerts_sent, 1)
@@ -224,8 +230,11 @@ class TelegramAndBotTests(unittest.TestCase):
         )
         with patch("app.bot.TelegramClient", return_value=telegram):
             runner = SignalBotRunner(config=config, market_client=market, telegram_client=telegram)
-            result, alerted = runner.run_scheduled_check()
+            result, alerted = runner.run_scheduled_check(
+                now=datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
+            )
 
+        self.assertIsNotNone(result)
         self.assertEqual(result.action, "BUY")
         self.assertTrue(alerted)
         self.assertEqual(runner.alerts_sent, 3)
@@ -634,6 +643,108 @@ class TelegramAndBotTests(unittest.TestCase):
                         runner._token_sessions("123456:tok"),
                     )
                     self.assertIn("Only the bot admin", fake_tg.send_message.call_args.args[0])
+
+    def test_scheduled_check_skips_api_and_alerts_when_market_closed(self) -> None:
+        market = MagicMock()
+        telegram = MagicMock()
+        runner = SignalBotRunner(_make_config(), market, telegram)
+
+        closed_times = [
+            datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc),  # Saturday
+            datetime(2027, 1, 1, 14, 0, tzinfo=timezone.utc),  # New Year's Day
+            datetime(2026, 12, 15, 22, 30, tzinfo=timezone.utc),  # Daily rollover break
+        ]
+        for closed_now in closed_times:
+            result, alerted = runner.run_scheduled_check(now=closed_now)
+            self.assertIsNone(result)
+            self.assertFalse(alerted)
+
+        market.fetch_candles.assert_not_called()
+        telegram.send_message.assert_not_called()
+        self.assertEqual(runner.alerts_sent, 0)
+
+    def test_stale_candle_suppresses_alert_without_burning_wave(self) -> None:
+        market = MagicMock()
+        market.fetch_candles.return_value = _sample_buy_candles()  # Last candle: 2026-12-28 13:10 UTC
+        telegram = MagicMock()
+        runner = SignalBotRunner(_make_config(), market, telegram)
+
+        # Open Monday 14:30 UTC -> latest candle is 80 minutes old (> 45m threshold)
+        stale_now = datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc)
+        res_stale, alerted_stale = runner.run_scheduled_check(now=stale_now)
+        self.assertIsNotNone(res_stale)
+        self.assertEqual(res_stale.action, "BUY")
+        self.assertFalse(alerted_stale)
+        telegram.send_message.assert_not_called()
+        self.assertIsNone(runner.tracker.last_alert_direction)
+
+        # Once fresh timestamp arrives (13:15 UTC), the wave alerts properly
+        fresh_now = datetime(2026, 12, 28, 13, 15, tzinfo=timezone.utc)
+        res_fresh, alerted_fresh = runner.run_scheduled_check(now=fresh_now)
+        self.assertIsNotNone(res_fresh)
+        self.assertTrue(alerted_fresh)
+        telegram.send_message.assert_called_once()
+
+    def test_status_and_signal_show_market_closed_banner(self) -> None:
+        from app.market_hours import MarketStatus
+
+        closed_status = MarketStatus(
+            is_open=False,
+            reason="New Year's Day Holiday",
+            next_open_utc=datetime(2027, 1, 3, 23, 0, tzinfo=timezone.utc),
+        )
+        market = MagicMock()
+        market.fetch_candles.return_value = _sample_buy_candles()
+        telegram = MagicMock()
+        runner = SignalBotRunner(_make_config(), market, telegram)
+
+        with patch.object(runner, "current_market_status", return_value=closed_status):
+            runner.handle_telegram_update(
+                {"update_id": 1, "message": {"chat": {"id": 123456}, "text": BTN_BOT_STATUS}}
+            )
+            status_msg = telegram.send_message.call_args.args[0]
+            self.assertIn("CLOSED", status_msg)
+            self.assertIn("New Year&#x27;s Day Holiday", status_msg)
+            self.assertIn("2027-01-03 23:00 UTC", status_msg)
+            self.assertIn("Paused until market opens", status_msg)
+
+            runner.handle_telegram_update(
+                {"update_id": 2, "message": {"chat": {"id": 123456}, "text": BTN_LATEST_SIGNAL}}
+            )
+            signal_msg = telegram.send_message.call_args.args[0]
+            self.assertIn("Market Closed:", signal_msg)
+            self.assertIn("2027-01-03 23:00 UTC", signal_msg)
+
+    def test_cli_once_skips_when_market_closed(self) -> None:
+        from app.market_hours import MarketStatus
+
+        closed_status = MarketStatus(
+            is_open=False,
+            reason="Weekend Close",
+            next_open_utc=datetime(2026, 12, 20, 23, 0, tzinfo=timezone.utc),
+        )
+        fake_market = MagicMock()
+        stdout = io.StringIO()
+        env = {
+            "TWELVE_DATA_API_KEY": "td-key",
+            "TELEGRAM_BOT_TOKEN": "123456:tok",
+            "TELEGRAM_CHAT_ID": "987654",
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("app.main.TwelveDataClient", return_value=fake_market),
+            patch("app.main.TelegramClient", return_value=MagicMock()),
+            patch("app.bot.get_market_status", return_value=closed_status),
+            patch("sys.stdout", stdout),
+        ):
+            exit_code = main(["--once"])
+
+        self.assertEqual(exit_code, 0)
+        fake_market.fetch_candles.assert_not_called()
+        out = stdout.getvalue()
+        self.assertIn("Market closed (Weekend Close)", out)
+        self.assertIn("2026-12-20 23:00 UTC", out)
+        self.assertIn("skipped (market closed)", out)
 
 
 if __name__ == "__main__":

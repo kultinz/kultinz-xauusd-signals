@@ -67,6 +67,8 @@ Click this link to pre-fill the deployment automatically:
 | `ALLOWED_CHAT_IDS` *(optional)* | Extra comma-separated Chat IDs merged with `TELEGRAM_CHAT_ID` | `444555666,777888999` |
 | `ADMIN_CHAT_ID` *(optional)* | Your personal Chat ID for 1-tap Approve/Decline buttons (defaults to first personal ID) | `987654321` |
 | `ENABLE_ACCESS_REQUESTS` *(optional)* | Show **🙋 Request Access** to unapproved private users (`true` by default) | `true` |
+| `RESPECT_MARKET_HOURS` *(optional)* | Pause automated checks & alerts when XAU/USD is closed (`true` by default) | `true` |
+| `MAX_CANDLE_AGE_MINUTES` *(optional)* | Skip alerts if the latest candle is stale/frozen (`45` by default; `0` disables) | `45` |
 
 > **Tip (No Restarts Needed):** Anyone else who taps **START** on your bot stays blocked until you tap **✅ Approve** on their access request notification (or run `/allow <chat_id>` in Telegram). Tap **👥 Manage Users** anytime to remove someone.
 

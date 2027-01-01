@@ -233,14 +233,33 @@ def main(argv: list[str] | None = None) -> int:
             telegram_client=telegram_client,
             connection_store=None if args.dry_run else store,
         )
+        market_status = runner.current_market_status()
         try:
             result, alerted = runner.run_scheduled_check(dry_run=args.dry_run)
         except (TwelveDataError, TelegramError, ValueError) as exc:
             logging.getLogger(__name__).error("Signal check failed: %s", exc)
             return 1
-        print(format_signal_message(result, config, heading_prefix="Signal Check"))
+        if result is None:
+            reopen_str = (
+                market_status.next_open_utc.strftime("%Y-%m-%d %H:%M UTC")
+                if market_status.next_open_utc is not None
+                else "unknown"
+            )
+            print(
+                f"Market closed ({market_status.reason}) — reopens {reopen_str}.\n"
+                "Telegram alert: skipped (market closed)"
+            )
+            return 0
+        print(
+            format_signal_message(
+                result,
+                config,
+                heading_prefix="Signal Check",
+                market_status=market_status,
+            )
+        )
         if not args.dry_run:
-            status = "sent" if alerted else "not sent (HOLD or duplicate wave)"
+            status = "sent" if alerted else "not sent (HOLD, stale feed, or duplicate wave)"
             print(f"Telegram alert: {status}")
         return 0
 

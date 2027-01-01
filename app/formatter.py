@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import html
 
 from app.config import BotConfig
+from app.market_hours import MarketStatus
 from app.signals import SignalResult, StrategyStats
 
 _ACTION_EMOJI = {
@@ -48,6 +49,7 @@ def format_signal_message(
     result: SignalResult,
     config: BotConfig,
     heading_prefix: str = "Signal Alert",
+    market_status: MarketStatus | None = None,
 ) -> str:
     """Format a signal result into HTML — ALWAYS showing Entry, SL, TP1, and TP2."""
     emoji = _ACTION_EMOJI.get(result.action, "⚪")
@@ -77,8 +79,23 @@ def format_signal_message(
     lines = [
         f"{emoji} <b>{prefix}: {action_label} — {symbol} ({interval})</b>",
         confidence_line,
-        "",
-        levels_header,
+    ]
+    if market_status is not None and not market_status.is_open:
+        reopen_part = (
+            f" • <b>Reopens:</b> {_fmt_utc(market_status.next_open_utc)}"
+            if market_status.next_open_utc is not None
+            else ""
+        )
+        lines.extend(
+            [
+                f"⏸ <b>Market Closed:</b> {html.escape(market_status.reason)}{reopen_part}",
+                "<i>Last closing snapshot — automatic push signals are paused until market opens.</i>",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            levels_header,
         f"• <b>Entry Price:</b> <code>{result.price:.2f}</code>",
         (
             f"• <b>Stop Loss (SL):</b> <code>{result.stop_loss:.2f}</code> "
@@ -109,7 +126,8 @@ def format_signal_message(
             f"<b>MACD Hist:</b> <code>{result.macd_hist:+.3f}</code> • "
             f"<b>ATR ({config.atr_period}):</b> <code>{result.atr:.2f}</code>"
         ),
-    ]
+        ]
+    )
 
     if result.confluence_checks:
         lines.append("")
@@ -179,6 +197,7 @@ def format_status_message(
     alerts_sent: int,
     next_check_in_seconds: int | None = None,
     alerts_enabled: bool = True,
+    market_status: MarketStatus | None = None,
 ) -> str:
     """Format runtime health and latest signal summary for /status."""
     symbol = html.escape(config.symbol)
@@ -194,17 +213,41 @@ def format_status_message(
     else:
         last_summary = "No check completed yet"
 
-    next_check_text = (
-        f"in {max(0, int(next_check_in_seconds))}s"
-        if next_check_in_seconds is not None
-        else "Pending"
-    )
+    if market_status is None or market_status.is_open:
+        market_hours_text = "🟢 OPEN"
+        next_check_text = (
+            f"in {max(0, int(next_check_in_seconds))}s"
+            if next_check_in_seconds is not None
+            else "Pending"
+        )
+    else:
+        reason = html.escape(market_status.reason)
+        opens_suffix = (
+            f" (opens {_fmt_utc(market_status.next_open_utc)})"
+            if market_status.next_open_utc is not None
+            else ""
+        )
+        market_hours_text = f"⏸ CLOSED — {reason}{opens_suffix}"
+        if config.respect_market_hours:
+            next_check_text = (
+                f"Paused until market opens ({_fmt_utc(market_status.next_open_utc)})"
+                if market_status.next_open_utc is not None
+                else "Paused while market closed"
+            )
+        else:
+            next_check_text = (
+                f"in {max(0, int(next_check_in_seconds))}s"
+                if next_check_in_seconds is not None
+                else "Pending"
+            )
+
     alerts_state = "🔔 ON" if alerts_enabled else "🔕 PAUSED"
 
     lines = [
         f"📊 <b>{symbol} Signal Bot Status</b>",
         "",
         f"<b>Pair / Timeframe:</b> {symbol} ({interval})",
+        f"<b>Market Hours:</b> {market_hours_text}",
         f"<b>Your Push Alerts:</b> {alerts_state}",
         f"<b>Check Interval:</b> every {config.check_interval_seconds}s",
         f"<b>Uptime:</b> {_fmt_uptime(started_at, now)}",
@@ -249,22 +292,33 @@ def format_help_message(config: BotConfig) -> str:
     )
 
 
-def format_startup_message(config: BotConfig) -> str:
+def format_startup_message(
+    config: BotConfig,
+    market_status: MarketStatus | None = None,
+) -> str:
     """Format bot startup announcement."""
     symbol = html.escape(config.symbol)
     interval = html.escape(config.candle_interval)
-    return "\n".join(
-        [
-            f"✅ <b>{symbol} Signal Bot is Online</b>",
-            (
-                f"Monitoring {symbol} ({interval}) every {config.check_interval_seconds}s "
-                f"with EMA {config.ema_fast_period}/{config.ema_slow_period}/{config.ema_trend_period} "
-                f"+ ADX({config.adx_period}) + RSI({config.rsi_period}) + MACD."
-            ),
-            "Every signal always includes <b>Stop Loss</b>, <b>TP1</b>, and <b>TP2</b>.",
-            "Tap the menu buttons below anytime!",
-        ]
-    )
+    lines = [
+        f"✅ <b>{symbol} Signal Bot is Online</b>",
+        (
+            f"Monitoring {symbol} ({interval}) every {config.check_interval_seconds}s "
+            f"with EMA {config.ema_fast_period}/{config.ema_slow_period}/{config.ema_trend_period} "
+            f"+ ADX({config.adx_period}) + RSI({config.rsi_period}) + MACD."
+        ),
+        "Every signal always includes <b>Stop Loss</b>, <b>TP1</b>, and <b>TP2</b>.",
+    ]
+    if market_status is not None and not market_status.is_open and config.respect_market_hours:
+        reopen = (
+            f" Automatic alerts will resume at <b>{_fmt_utc(market_status.next_open_utc)}</b>."
+            if market_status.next_open_utc is not None
+            else ""
+        )
+        lines.append(
+            f"⏸ Market is currently closed ({html.escape(market_status.reason)}).{reopen}"
+        )
+    lines.append("Tap the menu buttons below anytime!")
+    return "\n".join(lines)
 
 
 def format_welcome_test_message(config: BotConfig, bot_username: str = "") -> str:

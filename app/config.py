@@ -84,6 +84,8 @@ class BotConfig:
     telegram_chat_ids: tuple[str, ...] = ()
     admin_chat_id: str = ""
     enable_access_requests: bool = True
+    respect_market_hours: bool = True
+    max_candle_age_minutes: int = 45
 
     def __post_init__(self) -> None:
         if self.telegram_chat_ids:
@@ -325,6 +327,8 @@ def load_config(
 
     send_startup_message = _parse_bool("SEND_STARTUP_MESSAGE", True)
     enable_telegram_commands = _parse_bool("ENABLE_TELEGRAM_COMMANDS", True)
+    respect_market_hours = _parse_bool("RESPECT_MARKET_HOURS", True)
+    max_candle_age_minutes = _parse_int("MAX_CANDLE_AGE_MINUTES", 45)
     log_level = (os.getenv("LOG_LEVEL", "INFO").strip() or "INFO").upper()
 
     if candle_interval not in SUPPORTED_INTERVALS:
@@ -417,6 +421,10 @@ def load_config(
     if log_level not in VALID_LOG_LEVELS:
         allowed = ", ".join(sorted(VALID_LOG_LEVELS))
         raise ConfigError(f"LOG_LEVEL must be one of {allowed}, got {log_level!r}.")
+    if max_candle_age_minutes < 0:
+        raise ConfigError(
+            f"MAX_CANDLE_AGE_MINUTES must be >= 0, got {max_candle_age_minutes}."
+        )
 
     return BotConfig(
         twelve_data_api_key=twelve_data_api_key,
@@ -454,4 +462,6 @@ def load_config(
         telegram_chat_ids=telegram_chat_ids,
         admin_chat_id=resolved_admin_chat_id,
         enable_access_requests=enable_access_requests,
+        respect_market_hours=respect_market_hours,
+        max_candle_age_minutes=max_candle_age_minutes,
     )

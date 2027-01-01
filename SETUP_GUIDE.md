@@ -120,4 +120,5 @@ By default, only your Chat ID can use the bot. To invite specific friends withou
 | "A Chat ID must be numbers only" | Remove `@` or letters; use digits only (with `-100` for channels). |
 | Channel isn't receiving alerts | Make sure your bot is added to the channel as an **Administrator** with permission to post messages. |
 | Twelve Data API error | Check that you signed up at [twelvedata.com](https://twelvedata.com/) and copied the full API key (free Basic plan includes 800 calls/day). |
+| No alerts arriving on weekends or holidays | This is intentional! The bot pauses push alerts (and saves API calls) whenever XAU/USD is closed (weekends, Mon–Thu 17:00–18:00 ET break, New Year's Day, Good Friday, Christmas). Check **⚙️ Bot Status** to see the exact reopen time. |
 | Hosted bot stopped after 4 days | On the Free plan of **bot-hosting.net**, click **Renew** every 4 days in the dashboard. |

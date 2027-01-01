@@ -24,6 +24,7 @@ from app.formatter import (
     format_welcome_test_message,
     format_win_rate_message,
 )
+from app.market_hours import MarketStatus, get_market_status, is_candle_stale
 from app.onboarding import (
     BotConnectionStore,
     ConnectedBot,
@@ -248,12 +249,17 @@ class SignalBotRunner:
         with self._lock:
             return len(self._sessions)
 
-    def _is_cache_fresh(self) -> bool:
-        return (
-            self.last_result is not None
-            and self._last_checked_monotonic is not None
-            and (time.monotonic() - self._last_checked_monotonic) < self.config.signal_cache_ttl_seconds
-        )
+    def current_market_status(self, now_utc: datetime | None = None) -> MarketStatus:
+        """Return whether the configured symbol's market is currently open."""
+        return get_market_status(symbol=self.config.symbol, now_utc=now_utc)
+
+    def _is_cache_fresh(self, now_utc: datetime | None = None) -> bool:
+        if self.last_result is None or self._last_checked_monotonic is None:
+            return False
+        effective_ttl = self.config.signal_cache_ttl_seconds
+        if self.config.respect_market_hours and not self.current_market_status(now_utc).is_open:
+            effective_ttl = max(effective_ttl, 900)
+        return (time.monotonic() - self._last_checked_monotonic) < effective_ttl
 
     def evaluate_now(self, use_cache: bool = False) -> SignalResult:
         """Fetch candles and compute the current signal, optionally reusing recent cache."""
@@ -286,9 +292,49 @@ class SignalBotRunner:
             assert self.last_stats is not None
             return self.last_stats
 
-    def run_scheduled_check(self, dry_run: bool = False) -> tuple[SignalResult, bool]:
-        """Run one signal check and broadcast a Telegram alert if a new BUY/SELL wave starts."""
+    def run_scheduled_check(
+        self,
+        dry_run: bool = False,
+        now: datetime | None = None,
+    ) -> tuple[SignalResult | None, bool]:
+        """Run one signal check and broadcast a Telegram alert if market is open and a new wave starts."""
+        check_now = now or datetime.now(timezone.utc)
+        if not dry_run and self.config.respect_market_hours:
+            market_status = self.current_market_status(check_now)
+            if not market_status.is_open:
+                next_open_str = (
+                    market_status.next_open_utc.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                    if market_status.next_open_utc is not None
+                    else "unknown"
+                )
+                logger.info(
+                    "Market closed (%s); next open %s — skipping signal check.",
+                    market_status.reason,
+                    next_open_str,
+                )
+                return self.last_result, False
+
         result = self.evaluate_now(use_cache=False)
+
+        if (
+            not dry_run
+            and self.config.respect_market_hours
+            and is_candle_stale(
+                result.candle_time,
+                self.config.candle_interval,
+                now_utc=check_now,
+                max_age_minutes=self.config.max_candle_age_minutes,
+            )
+        ):
+            logger.warning(
+                "Latest %s (%s) candle %s is stale relative to %s — market likely closed early; skipping alert.",
+                result.symbol,
+                result.interval,
+                result.candle_time.isoformat(),
+                check_now.isoformat(),
+            )
+            return result, False
+
         should_send = self.tracker.should_alert(result)
         logger.info(
             "Signal check %s (%s): %s (%d%%) price=%.2f SL=%.2f TP1=%.2f TP2=%.2f alert=%s",
@@ -1025,6 +1071,7 @@ class SignalBotRunner:
             return
 
         if command == "/status":
+            now_utc = datetime.now(timezone.utc)
             next_in = (
                 max(0, int(self._next_check_at - time.monotonic()))
                 if self._next_check_at is not None
@@ -1034,12 +1081,13 @@ class SignalBotRunner:
                 format_status_message(
                     config=self.config,
                     started_at=self.started_at,
-                    now=datetime.now(timezone.utc),
+                    now=now_utc,
                     last_checked_at=self.last_checked_at,
                     last_result=self.last_result,
                     alerts_sent=self.alerts_sent,
                     next_check_in_seconds=next_in,
                     alerts_enabled=target_session.record.alerts_enabled,
+                    market_status=self.current_market_status(now_utc),
                 ),
                 chat_id=chat_id,
                 reply_markup=keyboard,
@@ -1077,7 +1125,12 @@ class SignalBotRunner:
                 return
 
             target_session.client.send_message(
-                format_signal_message(result, self.config, heading_prefix="Current Signal"),
+                format_signal_message(
+                    result,
+                    self.config,
+                    heading_prefix="Current Signal",
+                    market_status=self.current_market_status(),
+                ),
                 chat_id=chat_id,
                 reply_markup=keyboard,
             )
@@ -1175,7 +1228,10 @@ class SignalBotRunner:
                     logger.warning("Could not drain pending Telegram updates on startup: %s", exc)
 
         if self.config.send_startup_message:
-            startup_text = format_startup_message(self.config)
+            startup_text = format_startup_message(
+                self.config,
+                market_status=self.current_market_status(),
+            )
             for session in initial_sessions:
                 if not session.record.alerts_enabled:
                     continue

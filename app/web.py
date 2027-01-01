@@ -197,6 +197,7 @@ _PORTAL_HTML = """<!DOCTYPE html>
       <h2>Live Market &amp; Strategy Status</h2>
       <div class="grid">
         <div class="stat"><div class="label">Pair / Timeframe</div><div class="value" id="st-pair">XAU/USD (10min)</div></div>
+        <div class="stat"><div class="label">Market Hours</div><div class="value" id="st-market">Checking...</div></div>
         <div class="stat"><div class="label">Current Signal</div><div class="value" id="st-action">Waiting...</div></div>
         <div class="stat"><div class="label">Stop Loss (SL)</div><div class="value" id="st-sl">—</div></div>
         <div class="stat"><div class="label">TP1 / TP2</div><div class="value" id="st-tp">—</div></div>
@@ -313,6 +314,16 @@ _PORTAL_HTML = """<!DOCTYPE html>
         const data = await res.json();
         document.getElementById("st-pair").textContent = `${data.symbol} (${data.interval})`;
         document.getElementById("st-bots").textContent = String(data.connected_bots_count);
+
+        const marketEl = document.getElementById("st-market");
+        if (data.market_open === false) {
+          const reopen = data.next_market_open_utc ? ` (opens ${data.next_market_open_utc})` : "";
+          marketEl.textContent = `CLOSED — ${data.market_status || "Market Closed"}${reopen}`;
+          marketEl.className = "value sell";
+        } else {
+          marketEl.textContent = data.market_status || "OPEN";
+          marketEl.className = "value buy";
+        }
 
         const tdCard = document.getElementById("td-card");
         if (!data.market_feed_ready) {
@@ -494,12 +505,21 @@ class WebPortalServer:
                 if self.path == "/api/status":
                     result = portal.runner.last_result
                     stats = portal.runner.last_stats
+                    m_status = portal.runner.current_market_status()
+                    next_open_str = (
+                        m_status.next_open_utc.strftime("%Y-%m-%d %H:%M UTC")
+                        if m_status.next_open_utc is not None
+                        else None
+                    )
                     self._send_json(
                         HTTPStatus.OK,
                         {
                             "symbol": portal.runner.config.symbol,
                             "interval": portal.runner.config.candle_interval,
                             "market_feed_ready": portal.runner.market_client is not None,
+                            "market_open": m_status.is_open,
+                            "market_status": m_status.reason,
+                            "next_market_open_utc": next_open_str,
                             "connected_bots_count": portal.runner.active_bot_count(),
                             "connected_bots": portal.runner.list_session_summaries(),
                             "latest_signal": (

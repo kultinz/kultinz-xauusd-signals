@@ -13,6 +13,7 @@ A lightweight, beginner-friendly Telegram alert bot for **XAU/USD (Gold)** signa
 - **Designed for 24/7 Bot Hosting:** Ready for one-click deployment on [bot-hosting.net](https://bot-hosting.net/) (free 256 MB RAM tier), plus included manifests for **Railway**, **Render**, **Docker**, and **Procfile** PaaS hosts.
 - **High-Confluence Strategy (0–100% Score):** Combines **EMA 9 / 21 / 50**, **ADX(14) + DI**, **RSI(14)**, **MACD(12, 26, 9)**, **candle close confirmation**, and **anti-overextension checks**.
 - **Always Provides Stop Loss, TP1 & TP2:** Every signal response (`BUY`, `SELL`, and `HOLD` reference bias) always shows **Entry**, **Stop Loss (`SL`)**, **Take Profit 1 (`TP1` — high-probability scalp target)**, and **Take Profit 2 (`TP2` — runner target)**.
+- **Market-Closed & Holiday Protection:** Automatically pauses push alerts (and saves Twelve Data API calls) during weekends (Fri 17:00 – Sun 18:00 ET), the daily rollover break (Mon–Thu 17:00–18:00 ET), major holidays (New Year's Day, Good Friday, Christmas Day & Monday-observed holidays), and early-close stale feeds.
 - **Live Historical Win-Rate Tracker:** Tap **📈 Win Rate** (or `/winrate`) to see walk-forward `TP1` and `TP2` hit rates across the recent 200-candle window.
 - **Zero-Tech Self-Service Onboarding:** Every user can connect **their own Telegram Bot Token + Chat ID** using either:
   - the **Visual Web Setup Wizard** (`python main.py --web` or double-click launcher), or
@@ -173,6 +174,8 @@ Each bot ignores commands from anyone not on its approved list (unapproved priva
 | `ATR_TP2_MULTIPLIER` | `1.8` | Runner Take Profit multiplier |
 | `SEND_STARTUP_MESSAGE` | `true` | Send online notification on startup |
 | `ENABLE_TELEGRAM_COMMANDS` | `true` | Enable button & command polling |
+| `RESPECT_MARKET_HOURS` | `true` | Skip automated checks & alerts when market is closed (weekends, daily rollover, holidays, stale feed) |
+| `MAX_CANDLE_AGE_MINUTES` | `45` | Max allowed latest candle age during open hours before treating feed as stale (`0` disables; auto-scales to `3× interval`) |
 | `ENABLE_WEB_PORTAL` | `false` | Auto-enabled when `PORT` env var is set or `--web` is passed |
 | `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `8080` | Web Setup Wizard bind host/port |
 | `CONNECTIONS_FILE` | `data/connected_bots.json` | Local gitignored registry of connected/approved users |

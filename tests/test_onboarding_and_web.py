@@ -185,6 +185,9 @@ class OnboardingTests(unittest.TestCase):
                 status = json.loads(raw_status)
                 self.assertEqual(status["connected_bots_count"], 1)
                 self.assertEqual(status["connected_bots"][0]["masked_token"], "123456789:****")
+                self.assertIn("market_open", status)
+                self.assertIn("market_status", status)
+                self.assertIn("next_market_open_utc", status)
             finally:
                 server.stop()
 

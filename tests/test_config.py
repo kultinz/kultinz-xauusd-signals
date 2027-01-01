@@ -214,6 +214,23 @@ class ConfigTests(unittest.TestCase):
                 load_config()
         self.assertIn("@bad_username", str(ctx.exception))
 
+    def test_market_hours_defaults_and_validation(self) -> None:
+        with patch.dict(os.environ, _BASE_ENV, clear=True):
+            cfg = load_config()
+        self.assertTrue(cfg.respect_market_hours)
+        self.assertEqual(cfg.max_candle_age_minutes, 45)
+
+        env_disabled = {**_BASE_ENV, "RESPECT_MARKET_HOURS": "false", "MAX_CANDLE_AGE_MINUTES": "0"}
+        with patch.dict(os.environ, env_disabled, clear=True):
+            cfg_disabled = load_config()
+        self.assertFalse(cfg_disabled.respect_market_hours)
+        self.assertEqual(cfg_disabled.max_candle_age_minutes, 0)
+
+        env_bad = {**_BASE_ENV, "MAX_CANDLE_AGE_MINUTES": "-5"}
+        with patch.dict(os.environ, env_bad, clear=True):
+            with self.assertRaises(ConfigError):
+                load_config()
+
 
 if __name__ == "__main__":
     unittest.main()
