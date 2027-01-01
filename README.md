@@ -14,6 +14,8 @@ A lightweight, beginner-friendly Telegram alert bot for **XAU/USD (Gold)** signa
 - **High-Confluence Strategy (0–100% Score):** Combines **EMA 9 / 21 / 50**, **ADX(14) + DI**, **RSI(14)**, **MACD(12, 26, 9)**, **candle close confirmation**, and **anti-overextension checks**.
 - **Always Provides Stop Loss, TP1 & TP2:** Every signal response (`BUY`, `SELL`, and `HOLD` reference bias) always shows **Entry**, **Stop Loss (`SL`)**, **Take Profit 1 (`TP1` — high-probability scalp target)**, and **Take Profit 2 (`TP2` — runner target)**.
 - **Market-Closed & Holiday Protection:** Automatically pauses push alerts (and saves Twelve Data API calls) during weekends (Fri 17:00 – Sun 18:00 ET), the daily rollover break (Mon–Thu 17:00–18:00 ET), major holidays (New Year's Day, Good Friday, Christmas Day & Monday-observed holidays), and early-close stale feeds.
+- **Automatic TP1 / TP2 / Breakeven / SL Follow-Ups + Persistent State:** Tracks each pushed signal and sends follow-up alerts when **TP1** (*move SL to Entry*), **TP2**, **Breakeven**, or **SL** hits — saved in `data/signal_state.json` so container restarts never duplicate alerts or lose open trades.
+- **1h Trend Confirmation, Session & News Filters:** Confirms `10min` setups with locally resampled `1h` EMA 9/21 trend (zero extra API credits), focuses pushes on **London/NY peak hours (`07:00–20:00 UTC` / Ghana time)**, and pauses new entries around **high-impact USD news** (auto NFP, optional live calendar feed, custom events, and 1-tap Admin pause).
 - **Daily & Weekly Performance Recap:** Sends automatic session-close summaries (Mon–Thu daily, Friday/pre-holiday weekly) and supports on-demand **📋 Recap** (`/recap`, `/daily`, `/weekly`).
 - **Beginner Lot Size Calculator:** Tap **🧮 Lot Size** (or `/lot 500 1`) to calculate safe gold/FX lot sizes from the latest Stop Loss with 1-tap balance/risk preset buttons and small-account cent-lot warnings.
 - **Live Historical Win-Rate Tracker:** Tap **📈 Win Rate** (or `/winrate`) to see walk-forward `TP1` and `TP2` hit rates across the recent 200-candle window.
@@ -141,6 +143,7 @@ ENABLE_ACCESS_REQUESTS=true
 | **📈 Win Rate** | `/winrate` or `/stats` | Walk-forward historical TP1/TP2 win rate |
 | **📋 Recap** | `/recap`, `/daily`, `/weekly` | Daily (last 24h) & weekly (last 5 trading days) summary |
 | **🧮 Lot Size** | `/lot [balance] [risk%] [sl]` | Beginner position-size calculator with 1-tap preset buttons |
+| **📰 News Filter** | `/news [mins] [reason]` / `/news off` | View USD news & session status (Admin: pause/resume alerts) |
 | **🔔 Alerts ON/OFF** | `/mute` or `/unmute` | Pause or resume automatic push alerts |
 | **⚙️ Bot Status** | `/status` | Uptime, alert state, last check, and latest signal |
 | **👥 Manage Users** *(Admin)* | `/users`, `/allow <id> [name]`, `/revoke <id>` | View, approve, or remove specific people |
@@ -184,6 +187,16 @@ Each bot ignores commands from anyone not on its approved list (unapproved priva
 | `ENABLE_WEEKLY_RECAP` | `true` | Auto-send Friday (or pre-holiday Thursday) weekly performance recap |
 | `RECAP_CANDLE_OUTPUTSIZE` | `800` | Candles fetched for `/recap` & weekly summary (1 API credit) |
 | `LOT_CONTRACT_SIZE` | `100` | Units per `1.00` standard lot (`100` oz gold; auto-detected for XAG/FX/crypto when `100`) |
+| `ENABLE_TP_SL_ALERTS` | `true` | Auto-send TP1 / TP2 / Breakeven / SL follow-up alerts |
+| `SIGNAL_STATE_FILE` | `data/signal_state.json` | Gitignored JSON persisting wave, open trade, outcomes, and manual pauses |
+| `ENABLE_HTF_CONFIRMATION` | `true` | Require locally resampled `1h` EMA 9/21 trend alignment (0 extra API credits) |
+| `HTF_EMA_FAST_PERIOD` / `HTF_EMA_SLOW_PERIOD` | `9` / `21` | `1h` trend confirmation EMA periods |
+| `ENABLE_SESSION_FILTER` | `true` | Push new alerts only during active London/NY liquidity window |
+| `SESSION_START_HOUR_UTC` / `SESSION_END_HOUR_UTC` | `7` / `20` | Active UTC session hours (`07:00–20:00 UTC` = Ghana time) |
+| `ENABLE_NEWS_FILTER` | `true` | Pause new entries around high-impact USD news (auto NFP + live feed + custom) |
+| `ENABLE_LIVE_NEWS_FEED` | `true` | Best-effort cached weekly USD high-impact news feed (6h cache) |
+| `NEWS_BLACKOUT_BEFORE_MINUTES` / `NEWS_BLACKOUT_AFTER_MINUTES` | `20` / `20` | Blackout window before/after high-impact USD news events |
+| `NEWS_EVENTS_UTC` | *(empty)* | Optional comma-separated custom events (`2027-01-13T13:30:00Z|US CPI`) |
 | `ENABLE_WEB_PORTAL` | `false` | Auto-enabled when `PORT` env var is set or `--web` is passed |
 | `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `8080` | Web Setup Wizard bind host/port |
 | `CONNECTIONS_FILE` | `data/connected_bots.json` | Local gitignored registry of connected/approved users |

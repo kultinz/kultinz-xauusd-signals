@@ -31,6 +31,7 @@ BTN_LOT_CALCULATOR = "🧮 Lot Size"
 BTN_ALERTS_TOGGLE = "🔔 Alerts ON/OFF"
 BTN_BOT_STATUS = "⚙️ Bot Status"
 BTN_HELP_GUIDE = "❓ Help & Guide"
+BTN_NEWS = "📰 News Filter"
 BTN_MANAGE_USERS = "👥 Manage Users"
 BTN_BROADCAST = "📢 Send to All"
 
@@ -39,7 +40,7 @@ MAIN_MENU_KEYBOARD: dict[str, Any] = {
         [{"text": BTN_LATEST_SIGNAL}, {"text": BTN_WIN_RATE}],
         [{"text": BTN_RECAP}, {"text": BTN_LOT_CALCULATOR}],
         [{"text": BTN_ALERTS_TOGGLE}, {"text": BTN_BOT_STATUS}],
-        [{"text": BTN_HELP_GUIDE}],
+        [{"text": BTN_NEWS}, {"text": BTN_HELP_GUIDE}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -51,7 +52,7 @@ ADMIN_MENU_KEYBOARD: dict[str, Any] = {
         [{"text": BTN_RECAP}, {"text": BTN_LOT_CALCULATOR}],
         [{"text": BTN_ALERTS_TOGGLE}, {"text": BTN_BOT_STATUS}],
         [{"text": BTN_MANAGE_USERS}, {"text": BTN_BROADCAST}],
-        [{"text": BTN_HELP_GUIDE}],
+        [{"text": BTN_NEWS}, {"text": BTN_HELP_GUIDE}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,

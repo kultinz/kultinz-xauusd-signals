@@ -90,6 +90,19 @@ class BotConfig:
     enable_weekly_recap: bool = True
     recap_candle_outputsize: int = 800
     lot_contract_size: float = 100.0
+    enable_tp_sl_alerts: bool = True
+    signal_state_file: str = "data/signal_state.json"
+    enable_htf_confirmation: bool = True
+    htf_ema_fast_period: int = 9
+    htf_ema_slow_period: int = 21
+    enable_session_filter: bool = True
+    session_start_hour_utc: int = 7
+    session_end_hour_utc: int = 20
+    enable_news_filter: bool = True
+    enable_live_news_feed: bool = True
+    news_blackout_before_minutes: int = 20
+    news_blackout_after_minutes: int = 20
+    news_events_utc: str = ""
 
     def __post_init__(self) -> None:
         if self.telegram_chat_ids:
@@ -337,6 +350,22 @@ def load_config(
     enable_weekly_recap = _parse_bool("ENABLE_WEEKLY_RECAP", True)
     recap_candle_outputsize = _parse_int("RECAP_CANDLE_OUTPUTSIZE", 800)
     lot_contract_size = _parse_float("LOT_CONTRACT_SIZE", 100.0)
+    enable_tp_sl_alerts = _parse_bool("ENABLE_TP_SL_ALERTS", True)
+    signal_state_file = (
+        os.getenv("SIGNAL_STATE_FILE", "data/signal_state.json").strip()
+        or "data/signal_state.json"
+    )
+    enable_htf_confirmation = _parse_bool("ENABLE_HTF_CONFIRMATION", True)
+    htf_ema_fast_period = _parse_int("HTF_EMA_FAST_PERIOD", 9)
+    htf_ema_slow_period = _parse_int("HTF_EMA_SLOW_PERIOD", 21)
+    enable_session_filter = _parse_bool("ENABLE_SESSION_FILTER", True)
+    session_start_hour_utc = _parse_int("SESSION_START_HOUR_UTC", 7)
+    session_end_hour_utc = _parse_int("SESSION_END_HOUR_UTC", 20)
+    enable_news_filter = _parse_bool("ENABLE_NEWS_FILTER", True)
+    enable_live_news_feed = _parse_bool("ENABLE_LIVE_NEWS_FEED", True)
+    news_blackout_before_minutes = _parse_int("NEWS_BLACKOUT_BEFORE_MINUTES", 20)
+    news_blackout_after_minutes = _parse_int("NEWS_BLACKOUT_AFTER_MINUTES", 20)
+    news_events_utc = os.getenv("NEWS_EVENTS_UTC", "").strip()
     log_level = (os.getenv("LOG_LEVEL", "INFO").strip() or "INFO").upper()
 
     if candle_interval not in SUPPORTED_INTERVALS:
@@ -442,6 +471,23 @@ def load_config(
         raise ConfigError(
             f"LOT_CONTRACT_SIZE must be > 0, got {lot_contract_size}."
         )
+    if htf_ema_fast_period < 2:
+        raise ConfigError(
+            f"HTF_EMA_FAST_PERIOD must be at least 2, got {htf_ema_fast_period}."
+        )
+    if htf_ema_slow_period <= htf_ema_fast_period:
+        raise ConfigError(
+            "HTF_EMA_SLOW_PERIOD must be greater than HTF_EMA_FAST_PERIOD "
+            f"({htf_ema_slow_period} <= {htf_ema_fast_period})."
+        )
+    if not (0 <= session_start_hour_utc <= 23) or not (0 <= session_end_hour_utc <= 23):
+        raise ConfigError(
+            "SESSION_START_HOUR_UTC and SESSION_END_HOUR_UTC must be between 0 and 23."
+        )
+    if not (0 <= news_blackout_before_minutes <= 240) or not (0 <= news_blackout_after_minutes <= 240):
+        raise ConfigError(
+            "NEWS_BLACKOUT_BEFORE_MINUTES and NEWS_BLACKOUT_AFTER_MINUTES must be between 0 and 240."
+        )
 
     return BotConfig(
         twelve_data_api_key=twelve_data_api_key,
@@ -485,4 +531,17 @@ def load_config(
         enable_weekly_recap=enable_weekly_recap,
         recap_candle_outputsize=recap_candle_outputsize,
         lot_contract_size=lot_contract_size,
+        enable_tp_sl_alerts=enable_tp_sl_alerts,
+        signal_state_file=signal_state_file,
+        enable_htf_confirmation=enable_htf_confirmation,
+        htf_ema_fast_period=htf_ema_fast_period,
+        htf_ema_slow_period=htf_ema_slow_period,
+        enable_session_filter=enable_session_filter,
+        session_start_hour_utc=session_start_hour_utc,
+        session_end_hour_utc=session_end_hour_utc,
+        enable_news_filter=enable_news_filter,
+        enable_live_news_feed=enable_live_news_feed,
+        news_blackout_before_minutes=news_blackout_before_minutes,
+        news_blackout_after_minutes=news_blackout_after_minutes,
+        news_events_utc=news_events_utc,
     )

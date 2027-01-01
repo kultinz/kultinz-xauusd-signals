@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from app.config import BotConfig
 from app.twelvedata import Candle
@@ -218,6 +218,7 @@ class SignalResult:
     is_crossover: bool
     confluence_checks: tuple[str, ...]
     reason: str
+    htf_trend: str = "N/A"
 
 
 @dataclass(frozen=True)
@@ -451,6 +452,35 @@ def _score_confluence(
     return bull_score, tuple(bull_checks), bear_score, tuple(bear_checks)
 
 
+def _sub_hourly_interval(interval: str) -> bool:
+    return interval.strip().lower() in {"1min", "5min", "10min", "15min", "30min", "45min"}
+
+
+def resample_candles_to_1h(candles: list[Candle]) -> list[Candle]:
+    """Resample chronological sub-hourly candles into UTC 1-hour OHLC buckets."""
+    if not candles:
+        return []
+    buckets: dict[datetime, list[Candle]] = {}
+    for candle in candles:
+        ts_utc = (
+            candle.timestamp.replace(tzinfo=timezone.utc)
+            if candle.timestamp.tzinfo is None
+            else candle.timestamp.astimezone(timezone.utc)
+        )
+        hour_ts = ts_utc.replace(minute=0, second=0, microsecond=0)
+        buckets.setdefault(hour_ts, []).append(candle)
+    return [
+        Candle(
+            timestamp=hour_ts,
+            open=bars[0].open,
+            high=max(bar.high for bar in bars),
+            low=min(bar.low for bar in bars),
+            close=bars[-1].close,
+        )
+        for hour_ts, bars in sorted(buckets.items(), key=lambda pair: pair[0])
+    ]
+
+
 def _build_signal_from_snapshot(
     window_candles: list[Candle],
     ema_fast: float,
@@ -468,6 +498,8 @@ def _build_signal_from_snapshot(
     plus_di: float,
     minus_di: float,
     config: BotConfig,
+    htf_ema_fast: float | None = None,
+    htf_ema_slow: float | None = None,
 ) -> SignalResult:
     latest = window_candles[-1]
     price = latest.close
@@ -510,6 +542,38 @@ def _build_signal_from_snapshot(
         and bear_score >= config.min_confidence
     )
 
+    htf_trend = "N/A"
+    htf_block_reason: str | None = None
+    if htf_ema_fast is not None and htf_ema_slow is not None:
+        htf_bullish = htf_ema_fast >= htf_ema_slow and price >= htf_ema_slow
+        htf_bearish = htf_ema_fast <= htf_ema_slow and price <= htf_ema_slow
+        htf_trend = "BULLISH" if htf_bullish else "BEARISH" if htf_bearish else "NEUTRAL"
+        if config.enable_htf_confirmation:
+            if buy_eligible and not htf_bullish:
+                buy_eligible = False
+                htf_block_reason = (
+                    f"Waiting (HOLD): {config.candle_interval} setup is bullish ({bull_score}%), "
+                    f"but 1h trend has not confirmed yet (1h EMA{config.htf_ema_fast_period} "
+                    f"{htf_ema_fast:.2f} vs EMA{config.htf_ema_slow_period} {htf_ema_slow:.2f})."
+                )
+            elif buy_eligible:
+                bull_checks = (
+                    *bull_checks,
+                    f"1h EMA{config.htf_ema_fast_period}/{config.htf_ema_slow_period} bullish trend confirmed",
+                )
+            if sell_eligible and not htf_bearish:
+                sell_eligible = False
+                htf_block_reason = (
+                    f"Waiting (HOLD): {config.candle_interval} setup is bearish ({bear_score}%), "
+                    f"but 1h trend has not confirmed yet (1h EMA{config.htf_ema_fast_period} "
+                    f"{htf_ema_fast:.2f} vs EMA{config.htf_ema_slow_period} {htf_ema_slow:.2f})."
+                )
+            elif sell_eligible:
+                bear_checks = (
+                    *bear_checks,
+                    f"1h EMA{config.htf_ema_fast_period}/{config.htf_ema_slow_period} bearish trend confirmed",
+                )
+
     if buy_eligible:
         sl, tp1, tp2 = _compute_sl_tp(window_candles, "BULLISH", atr, config)
         cross_note = "fresh bullish crossover" if bullish_crossover else "bullish trend continuation"
@@ -539,6 +603,7 @@ def _build_signal_from_snapshot(
                 f"High-confluence BUY ({bull_score}%): {cross_note}, ADX {adx:.1f}, "
                 f"RSI {rsi:.1f}, and MACD confirming upside."
             ),
+            htf_trend=htf_trend,
         )
 
     if sell_eligible:
@@ -570,6 +635,7 @@ def _build_signal_from_snapshot(
                 f"High-confluence SELL ({bear_score}%): {cross_note}, ADX {adx:.1f}, "
                 f"RSI {rsi:.1f}, and MACD confirming downside."
             ),
+            htf_trend=htf_trend,
         )
 
     bias = "BULLISH" if bull_score >= bear_score else "BEARISH"
@@ -578,7 +644,9 @@ def _build_signal_from_snapshot(
     sl, tp1, tp2 = _compute_sl_tp(window_candles, bias, atr, config)
 
     # Provide a specific, plain-English reason for waiting.
-    if bias == "BULLISH":
+    if htf_block_reason is not None:
+        hold_reason = htf_block_reason
+    elif bias == "BULLISH":
         if rsi >= config.rsi_overbought:
             hold_reason = (
                 f"Waiting (HOLD): Bullish bias ({confidence}%), but RSI {rsi:.1f} is overbought "
@@ -678,6 +746,7 @@ def _build_signal_from_snapshot(
         is_crossover=bullish_crossover or bearish_crossover,
         confluence_checks=checks,
         reason=hold_reason,
+        htf_trend=htf_trend,
     )
 
 
@@ -703,6 +772,15 @@ def evaluate_signal(candles: list[Candle], config: BotConfig) -> SignalResult:
     )
     adx_s, plus_di_s, minus_di_s = calculate_adx(candles, period=config.adx_period)
 
+    htf_ef: float | None = None
+    htf_es: float | None = None
+    if _sub_hourly_interval(config.candle_interval):
+        candles_1h = resample_candles_to_1h(candles)
+        if len(candles_1h) >= config.htf_ema_slow_period:
+            closes_1h = [bar.close for bar in candles_1h]
+            htf_ef = calculate_ema(closes_1h, config.htf_ema_fast_period)[-1]
+            htf_es = calculate_ema(closes_1h, config.htf_ema_slow_period)[-1]
+
     return _build_signal_from_snapshot(
         window_candles=candles[-5:],
         ema_fast=ema_fast_series[-1],
@@ -720,6 +798,8 @@ def evaluate_signal(candles: list[Candle], config: BotConfig) -> SignalResult:
         plus_di=plus_di_s[-1],
         minus_di=minus_di_s[-1],
         config=config,
+        htf_ema_fast=htf_ef,
+        htf_ema_slow=htf_es,
     )
 
 
@@ -749,6 +829,52 @@ def _walk_forward_signals(
     )
     adx_s, plus_di_s, minus_di_s = calculate_adx(candles, period=config.adx_period)
 
+    # Precompute hourly bucket mapping and completed-hour EMAs for exact O(N) live 1h trend.
+    use_htf = _sub_hourly_interval(config.candle_interval)
+    candle_hour_idx: list[int] = []
+    hourly_closes: list[float] = []
+    htf_ef_completed: list[float] = []
+    htf_es_completed: list[float] = []
+    htf_prefix_sum: list[float] = [0.0]
+    if use_htf:
+        last_hour_ts: datetime | None = None
+        for bar in candles:
+            ts_utc = (
+                bar.timestamp.replace(tzinfo=timezone.utc)
+                if bar.timestamp.tzinfo is None
+                else bar.timestamp.astimezone(timezone.utc)
+            )
+            hour_ts = ts_utc.replace(minute=0, second=0, microsecond=0)
+            if hour_ts != last_hour_ts:
+                hourly_closes.append(bar.close)
+                last_hour_ts = hour_ts
+            else:
+                hourly_closes[-1] = bar.close
+            candle_hour_idx.append(len(hourly_closes) - 1)
+        for close_val in hourly_closes:
+            htf_prefix_sum.append(htf_prefix_sum[-1] + close_val)
+        if len(hourly_closes) >= config.htf_ema_fast_period:
+            htf_ef_completed = calculate_ema(hourly_closes, config.htf_ema_fast_period)
+        if len(hourly_closes) >= config.htf_ema_slow_period:
+            htf_es_completed = calculate_ema(hourly_closes, config.htf_ema_slow_period)
+
+    htf_fast_p = config.htf_ema_fast_period
+    htf_slow_p = config.htf_ema_slow_period
+    htf_fast_alpha = 2.0 / (htf_fast_p + 1)
+    htf_slow_alpha = 2.0 / (htf_slow_p + 1)
+
+    def _live_htf_ema(
+        bucket_idx: int,
+        live_close: float,
+        period: int,
+        alpha: float,
+        completed_ema: list[float],
+    ) -> float:
+        if bucket_idx == period - 1:
+            return (htf_prefix_sum[bucket_idx] + live_close) / period
+        prev_ema = completed_ema[bucket_idx - period]
+        return (live_close - prev_ema) * alpha + prev_ema
+
     off_ef = n - len(ema_fast_s)
     off_es = n - len(ema_slow_s)
     off_et = n - len(ema_trend_s)
@@ -764,6 +890,15 @@ def _walk_forward_signals(
     results: list[tuple[int, SignalResult]] = []
     for end in range(min_required, stop):
         idx = end - 1
+        htf_ef: float | None = None
+        htf_es: float | None = None
+        if use_htf:
+            h_idx = candle_hour_idx[idx]
+            if h_idx + 1 >= htf_slow_p:
+                live_close = candles[idx].close
+                htf_ef = _live_htf_ema(h_idx, live_close, htf_fast_p, htf_fast_alpha, htf_ef_completed)
+                htf_es = _live_htf_ema(h_idx, live_close, htf_slow_p, htf_slow_alpha, htf_es_completed)
+
         sig = _build_signal_from_snapshot(
             window_candles=candles[max(0, end - 5) : end],
             ema_fast=ema_fast_s[idx - off_ef],
@@ -781,6 +916,8 @@ def _walk_forward_signals(
             plus_di=plus_di_s[idx - off_pdi],
             minus_di=minus_di_s[idx - off_mdi],
             config=config,
+            htf_ema_fast=htf_ef,
+            htf_ema_slow=htf_es,
         )
         results.append((end, sig))
     return results

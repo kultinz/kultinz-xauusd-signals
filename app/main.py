@@ -16,6 +16,7 @@ if str(REPO_ROOT) not in sys.path:
 from app.bot import SignalBotRunner
 from app.config import ConfigError, load_config
 from app.formatter import format_signal_message, format_welcome_test_message
+from app.news_filter import NewsCalendarClient
 from app.onboarding import (
     BotConnectionStore,
     ConnectedBot,
@@ -26,6 +27,7 @@ from app.onboarding import (
     verify_bot_token,
     verify_twelvedata_key,
 )
+from app.state_store import SignalStateStore
 from app.telegram_bot import MAIN_MENU_KEYBOARD, TelegramClient, TelegramError
 from app.twelvedata import TwelveDataClient, TwelveDataError
 from app.web import WebPortalServer, _write_env_key
@@ -227,11 +229,19 @@ def main(argv: list[str] | None = None) -> int:
                 default_chat_id=config.telegram_chat_id,
             )
         )
+        state_store = None if args.dry_run else SignalStateStore(config.signal_state_file)
+        news_client = (
+            NewsCalendarClient()
+            if (not args.dry_run and config.enable_news_filter and config.enable_live_news_feed)
+            else None
+        )
         runner = SignalBotRunner(
             config=config,
             market_client=market_client,
             telegram_client=telegram_client,
             connection_store=None if args.dry_run else store,
+            state_store=state_store,
+            news_client=news_client,
         )
         market_status = runner.current_market_status()
         try:
@@ -259,14 +269,22 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         if not args.dry_run:
-            status = "sent" if alerted else "not sent (HOLD, stale feed, or duplicate wave)"
+            status = "sent" if alerted else "not sent (HOLD, filtered, stale feed, or duplicate wave)"
             print(f"Telegram alert: {status}")
         return 0
 
+    state_store = SignalStateStore(config.signal_state_file)
+    news_client = (
+        NewsCalendarClient()
+        if (config.enable_news_filter and config.enable_live_news_feed)
+        else None
+    )
     runner = SignalBotRunner(
         config=config,
         market_client=market_client,
         connection_store=store,
+        state_store=state_store,
+        news_client=news_client,
     )
 
     portal: WebPortalServer | None = None

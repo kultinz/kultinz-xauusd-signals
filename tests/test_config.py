@@ -249,6 +249,29 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 load_config()
 
+    def test_advanced_protection_config_defaults_and_validation(self) -> None:
+        with patch.dict(os.environ, _BASE_ENV, clear=True):
+            cfg = load_config()
+        self.assertTrue(cfg.enable_tp_sl_alerts)
+        self.assertTrue(cfg.enable_htf_confirmation)
+        self.assertEqual(cfg.htf_ema_fast_period, 9)
+        self.assertEqual(cfg.htf_ema_slow_period, 21)
+        self.assertTrue(cfg.enable_session_filter)
+        self.assertEqual(cfg.session_start_hour_utc, 7)
+        self.assertEqual(cfg.session_end_hour_utc, 20)
+        self.assertTrue(cfg.enable_news_filter)
+        self.assertEqual(cfg.news_blackout_before_minutes, 20)
+        self.assertEqual(cfg.news_blackout_after_minutes, 20)
+
+        for bad_overrides in (
+            {"HTF_EMA_FAST_PERIOD": "21", "HTF_EMA_SLOW_PERIOD": "9"},
+            {"SESSION_START_HOUR_UTC": "24"},
+            {"NEWS_BLACKOUT_BEFORE_MINUTES": "300"},
+        ):
+            with patch.dict(os.environ, {**_BASE_ENV, **bad_overrides}, clear=True):
+                with self.assertRaises(ConfigError):
+                    load_config()
+
 
 if __name__ == "__main__":
     unittest.main()

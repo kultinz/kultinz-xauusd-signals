@@ -72,6 +72,10 @@ Click this link to pre-fill the deployment automatically:
 | `ENABLE_DAILY_RECAP` / `ENABLE_WEEKLY_RECAP` *(optional)* | Auto-send Mon–Thu daily and Friday weekly session-close recaps (`true` by default) | `true` |
 | `RECAP_CANDLE_OUTPUTSIZE` *(optional)* | Candles analyzed for `/recap` & weekly summary (`800` by default) | `800` |
 | `LOT_CONTRACT_SIZE` *(optional)* | Units per `1.00` standard lot for `/lot` (`100` oz for gold) | `100` |
+| `ENABLE_TP_SL_ALERTS` / `SIGNAL_STATE_FILE` *(optional)* | Auto TP1/TP2/BE/SL follow-ups saved across restarts (`true`, `data/signal_state.json`) | `true` |
+| `ENABLE_HTF_CONFIRMATION` *(optional)* | Require `1h` EMA 9/21 trend alignment (`true` by default; 0 extra API calls) | `true` |
+| `ENABLE_SESSION_FILTER` *(optional)* | Focus push alerts on London/NY hours (`07:00–20:00 UTC` by default) | `true` |
+| `ENABLE_NEWS_FILTER` *(optional)* | Pause entries around high-impact USD news (`true` by default; NFP + live feed + `/news`) | `true` |
 
 > **Tip (No Restarts Needed):** Anyone else who taps **START** on your bot stays blocked until you tap **✅ Approve** on their access request notification (or run `/allow <chat_id>` in Telegram). Tap **👥 Manage Users** anytime to remove someone.
 

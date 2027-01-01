@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import signal
 import threading
@@ -17,11 +17,13 @@ from app.formatter import (
     format_admin_direct_message,
     format_help_message,
     format_lot_calculation_message,
+    format_news_status_message,
     format_performance_recap_message,
     format_private_access_denied_message,
     format_signal_message,
     format_startup_message,
     format_status_message,
+    format_trade_followup_message,
     format_users_list_message,
     format_welcome_test_message,
     format_win_rate_message,
@@ -36,10 +38,18 @@ from app.lot_calculator import (
 )
 from app.market_hours import (
     MarketStatus,
+    SessionStatus,
+    _is_24_7_crypto,
     get_market_status,
+    get_session_status,
     is_candle_stale,
     scheduled_recap_kind,
     to_ny_time,
+)
+from app.news_filter import (
+    NewsCalendarClient,
+    NewsStatus,
+    evaluate_news_status,
 )
 from app.onboarding import (
     BotConnectionStore,
@@ -56,6 +66,13 @@ from app.signals import (
     evaluate_signal,
     evaluate_strategy_win_rate,
 )
+from app.state_store import (
+    ActiveTrade,
+    PersistedBotState,
+    SignalStateStore,
+    _parse_iso_utc,
+    evaluate_active_trade_updates,
+)
 from app.telegram_bot import (
     ADMIN_MENU_KEYBOARD,
     BTN_ALERTS_TOGGLE,
@@ -65,6 +82,7 @@ from app.telegram_bot import (
     BTN_LATEST_SIGNAL,
     BTN_LOT_CALCULATOR,
     BTN_MANAGE_USERS,
+    BTN_NEWS,
     BTN_RECAP,
     BTN_WIN_RATE,
     MAIN_MENU_KEYBOARD,
@@ -95,11 +113,15 @@ class SignalBotRunner:
         market_client: TwelveDataClient | None = None,
         telegram_client: TelegramClient | None = None,
         connection_store: BotConnectionStore | None = None,
+        state_store: SignalStateStore | None = None,
+        news_client: NewsCalendarClient | None = None,
     ) -> None:
         self.config = config
         self.market_client = market_client
         self.telegram_client = telegram_client
         self.connection_store = connection_store
+        self.state_store = state_store
+        self.news_client = news_client
 
         self.started_at = datetime.now(timezone.utc)
         self.last_result: SignalResult | None = None
@@ -113,6 +135,13 @@ class SignalBotRunner:
         self._next_check_at: float | None = None
         self.alerts_sent = 0
         self.tracker = SignalAlertTracker()
+        self.active_trade: ActiveTrade | None = None
+        self._manual_news_pause_until: datetime | None = None
+        self._manual_news_reason: str = ""
+        self.tp1_wins_count = 0
+        self.tp2_wins_count = 0
+        self.sl_losses_count = 0
+        self.be_closes_count = 0
         self.update_offset: int | None = None
         self._stop_requested = False
         self._lock = threading.RLock()
@@ -123,6 +152,22 @@ class SignalBotRunner:
         self._pending_broadcasts: dict[tuple[str, str], float] = {}
         # Maps chat_id -> (balance, risk_pct) for the lot-size calculator
         self._user_lot_prefs: dict[str, tuple[float, float]] = {}
+
+        if self.state_store is not None:
+            saved = self.state_store.load()
+            self.tracker.last_alert_direction = saved.last_alert_direction
+            if saved.last_alert_candle_time:
+                self.tracker.last_alert_candle_time = _parse_iso_utc(saved.last_alert_candle_time)
+            if saved.active_trade is not None and saved.active_trade.status == "OPEN":
+                self.active_trade = saved.active_trade
+            self._last_scheduled_recap_key = saved.last_scheduled_recap_key
+            if saved.manual_news_pause_until:
+                self._manual_news_pause_until = _parse_iso_utc(saved.manual_news_pause_until)
+            self._manual_news_reason = saved.manual_news_reason
+            self.tp1_wins_count = saved.tp1_wins
+            self.tp2_wins_count = saved.tp2_wins
+            self.sl_losses_count = saved.sl_losses
+            self.be_closes_count = saved.be_closes
 
         if self.connection_store is not None:
             for record in self.connection_store.list_bots(include_env_config=self.config):
@@ -280,6 +325,105 @@ class SignalBotRunner:
         """Return whether the configured symbol's market is currently open."""
         return get_market_status(symbol=self.config.symbol, now_utc=now_utc)
 
+    def current_session_status(self, now_utc: datetime | None = None) -> SessionStatus | None:
+        """Return active London/NY session status, or None if disabled or 24/7 crypto."""
+        if not self.config.enable_session_filter or _is_24_7_crypto(self.config.symbol):
+            return None
+        return get_session_status(
+            now_utc=now_utc,
+            start_hour_utc=self.config.session_start_hour_utc,
+            end_hour_utc=self.config.session_end_hour_utc,
+        )
+
+    def current_news_status(self, now_utc: datetime | None = None) -> NewsStatus:
+        """Return USD high-impact news blackout status (including any manual admin pause)."""
+        if not self.config.enable_news_filter:
+            if self._manual_news_pause_until is not None:
+                return evaluate_news_status(
+                    now_utc=now_utc,
+                    before_minutes=0,
+                    after_minutes=0,
+                    manual_pause_until=self._manual_news_pause_until,
+                    manual_reason=self._manual_news_reason,
+                )
+            return NewsStatus(is_blackout=False, reason="Disabled", ends_at_utc=None)
+        live_events = (
+            self.news_client.get_high_impact_usd_events()
+            if self.news_client is not None
+            else []
+        )
+        return evaluate_news_status(
+            now_utc=now_utc,
+            before_minutes=self.config.news_blackout_before_minutes,
+            after_minutes=self.config.news_blackout_after_minutes,
+            custom_events_raw=self.config.news_events_utc,
+            live_events=live_events,
+            manual_pause_until=self._manual_news_pause_until,
+            manual_reason=self._manual_news_reason,
+        )
+
+    def _save_state(self) -> None:
+        if self.state_store is None:
+            return
+        candle_ts_str = (
+            self.tracker.last_alert_candle_time.isoformat()
+            if self.tracker.last_alert_candle_time is not None
+            else None
+        )
+        pause_str = (
+            self._manual_news_pause_until.isoformat()
+            if self._manual_news_pause_until is not None
+            else None
+        )
+        self.state_store.save(
+            PersistedBotState(
+                last_alert_direction=self.tracker.last_alert_direction,
+                last_alert_candle_time=candle_ts_str,
+                active_trade=self.active_trade,
+                last_scheduled_recap_key=self._last_scheduled_recap_key,
+                manual_news_pause_until=pause_str,
+                manual_news_reason=self._manual_news_reason,
+                tp1_wins=self.tp1_wins_count,
+                tp2_wins=self.tp2_wins_count,
+                sl_losses=self.sl_losses_count,
+                be_closes=self.be_closes_count,
+            )
+        )
+
+    def _news_admin_keyboard(self, news_status: NewsStatus) -> dict[str, Any]:
+        rows: list[list[dict[str, str]]] = [
+            [
+                {"text": "⏸ Pause 30m", "callback_data": "news_pause:30"},
+                {"text": "⏸ Pause 1h", "callback_data": "news_pause:60"},
+                {"text": "⏸ Pause 2h", "callback_data": "news_pause:120"},
+            ]
+        ]
+        if self._manual_news_pause_until is not None and news_status.is_blackout:
+            rows.append([{"text": "▶️ Resume Alerts Now", "callback_data": "news_resume"}])
+        return {"inline_keyboard": rows}
+
+    def _broadcast_to_alerts_enabled(self, message: str) -> bool:
+        sent_any = False
+        with self._lock:
+            sessions = list(self._sessions.values())
+        for session in sessions:
+            if not session.record.alerts_enabled:
+                continue
+            try:
+                session.client.send_message(
+                    message,
+                    chat_id=session.record.chat_id,
+                    reply_markup=self._keyboard_for_session(session),
+                )
+                sent_any = True
+            except TelegramError as exc:
+                logger.warning(
+                    "Failed sending notification to %s: %s",
+                    session.record.label or session.record.chat_id,
+                    exc,
+                )
+        return sent_any
+
     def _is_cache_fresh(self, now_utc: datetime | None = None) -> bool:
         if self.last_result is None or self._last_checked_monotonic is None:
             return False
@@ -324,7 +468,7 @@ class SignalBotRunner:
         dry_run: bool = False,
         now: datetime | None = None,
     ) -> tuple[SignalResult | None, bool]:
-        """Run one signal check and broadcast a Telegram alert if market is open and a new wave starts."""
+        """Run one signal check: gate closed hours/news/session, track TP/SL hits, and push new waves."""
         check_now = now or datetime.now(timezone.utc)
         if not dry_run and self.config.respect_market_hours:
             market_status = self.current_market_status(check_now)
@@ -339,6 +483,23 @@ class SignalBotRunner:
                     market_status.reason,
                     next_open_str,
                 )
+                return self.last_result, False
+
+        session_status = self.current_session_status(check_now)
+        news_status = self.current_news_status(check_now)
+        has_open_trade = (
+            self.config.enable_tp_sl_alerts
+            and self.active_trade is not None
+            and self.active_trade.status == "OPEN"
+        )
+
+        # Avoid wasting API calls when flat and outside active session or during USD news blackout.
+        if not dry_run and not has_open_trade:
+            if session_status is not None and not session_status.in_session:
+                logger.info("Outside active trading session (%s); skipping check.", session_status.label)
+                return self.last_result, False
+            if news_status.is_blackout:
+                logger.info("News blackout active (%s); skipping check.", news_status.reason)
                 return self.last_result, False
 
         result = self.evaluate_now(use_cache=False)
@@ -362,13 +523,43 @@ class SignalBotRunner:
             )
             return result, False
 
+        # Always advance and notify open-trade TP1/TP2/BE/SL hits (even during news or off-session).
+        if not dry_run and has_open_trade and self.active_trade is not None and self.last_candles:
+            events = evaluate_active_trade_updates(self.active_trade, self.last_candles)
+            if events:
+                for event in events:
+                    if event.kind == "TP1_HIT":
+                        self.tp1_wins_count += 1
+                    elif event.kind == "TP2_HIT":
+                        self.tp1_wins_count += 1
+                        self.tp2_wins_count += 1
+                    elif event.kind == "BREAKEVEN_HIT":
+                        self.be_closes_count += 1
+                    elif event.kind == "SL_HIT":
+                        self.sl_losses_count += 1
+                    followup_msg = format_trade_followup_message(event, self.config)
+                    self._broadcast_to_alerts_enabled(followup_msg)
+                if self.active_trade.status != "OPEN":
+                    self.active_trade = None
+                self._save_state()
+
+        if not dry_run:
+            if session_status is not None and not session_status.in_session:
+                logger.info("Outside active session (%s); suppressing new signal entry.", session_status.label)
+                return result, False
+            if news_status.is_blackout:
+                logger.info("News blackout active (%s); suppressing new signal entry.", news_status.reason)
+                return result, False
+
+        prev_wave = (self.tracker.last_alert_direction, self.tracker.last_alert_candle_time)
         should_send = self.tracker.should_alert(result)
         logger.info(
-            "Signal check %s (%s): %s (%d%%) price=%.2f SL=%.2f TP1=%.2f TP2=%.2f alert=%s",
+            "Signal check %s (%s): %s (%d%%) htf=%s price=%.2f SL=%.2f TP1=%.2f TP2=%.2f alert=%s",
             result.symbol,
             result.interval,
             result.action,
             result.confidence,
+            result.htf_trend,
             result.price,
             result.stop_loss,
             result.take_profit,
@@ -378,6 +569,8 @@ class SignalBotRunner:
 
         alerted = False
         if should_send and not dry_run:
+            if self.config.enable_tp_sl_alerts:
+                self.active_trade = ActiveTrade.from_signal(result, opened_at=check_now)
             message = format_signal_message(result, self.config, heading_prefix="Signal Alert")
             with self._lock:
                 sessions = list(self._sessions.values())
@@ -398,6 +591,9 @@ class SignalBotRunner:
                         session.record.label or session.record.chat_id,
                         exc,
                     )
+            self._save_state()
+        elif not dry_run and (self.tracker.last_alert_direction, self.tracker.last_alert_candle_time) != prev_wave:
+            self._save_state()
         return result, alerted
 
     def evaluate_recap(self, use_cache: bool = True) -> PerformanceRecap:
@@ -453,25 +649,9 @@ class SignalBotRunner:
             mode=kind,
             market_status=self.current_market_status(check_now),
         )
-        with self._lock:
-            sessions = list(self._sessions.values())
-        for session in sessions:
-            if not session.record.alerts_enabled:
-                continue
-            try:
-                session.client.send_message(
-                    message,
-                    chat_id=session.record.chat_id,
-                    reply_markup=self._keyboard_for_session(session),
-                )
-            except TelegramError as exc:
-                logger.warning(
-                    "Failed sending %s recap to %s: %s",
-                    kind,
-                    session.record.label or session.record.chat_id,
-                    exc,
-                )
+        self._broadcast_to_alerts_enabled(message)
         self._last_scheduled_recap_key = recap_key
+        self._save_state()
         logger.info("Sent scheduled %s recap for %s", kind, recap_key[0])
         return kind
 
@@ -485,6 +665,8 @@ class SignalBotRunner:
             return "/recap"
         if stripped == BTN_LOT_CALCULATOR:
             return "/lot"
+        if stripped == BTN_NEWS:
+            return "/news"
         if stripped == BTN_ALERTS_TOGGLE:
             return "/toggle_alerts"
         if stripped == BTN_BOT_STATUS:
@@ -885,6 +1067,60 @@ class SignalBotRunner:
             _safe_answer(f"Updated: ${bal:g} @ {risk:g}% risk")
             return
 
+        if data.startswith("news_pause:") or data == "news_resume":
+            admin_id = self._admin_chat_id_for_token(bot_token)
+            if not admin_id or clicker_chat_id != admin_id:
+                _safe_answer("🔒 Admin only.", show_alert=True)
+                return
+            if data == "news_resume":
+                self._manual_news_pause_until = None
+                self._manual_news_reason = ""
+                ack = "News pause cleared — alerts resumed."
+            else:
+                try:
+                    mins = max(5, min(720, int(data.split(":", 1)[1])))
+                except ValueError:
+                    _safe_answer("Invalid duration.", show_alert=True)
+                    return
+                self._manual_news_pause_until = datetime.now(timezone.utc) + timedelta(minutes=mins)
+                self._manual_news_reason = f"Admin pause ({mins}m)"
+                ack = f"New alerts paused for {mins}m."
+            self._save_state()
+
+            n_status = self.current_news_status()
+            s_status = self.current_session_status()
+            updated_text = format_news_status_message(
+                news_status=n_status,
+                session_status=s_status,
+                active_trade=self.active_trade,
+                config=self.config,
+                is_admin=True,
+            )
+            markup = self._news_admin_keyboard(n_status)
+            if isinstance(message_id, int):
+                try:
+                    primary.client.edit_message_text(
+                        chat_id=clicker_chat_id,
+                        message_id=message_id,
+                        text=updated_text,
+                        reply_markup=markup,
+                    )
+                except TelegramError as exc:
+                    if "message is not modified" not in str(exc).lower():
+                        primary.client.send_message(
+                            updated_text,
+                            chat_id=clicker_chat_id,
+                            reply_markup=markup,
+                        )
+            else:
+                primary.client.send_message(
+                    updated_text,
+                    chat_id=clicker_chat_id,
+                    reply_markup=markup,
+                )
+            _safe_answer(ack)
+            return
+
     def dispatch_bot_update(
         self,
         update: dict[str, Any],
@@ -1264,9 +1500,74 @@ class SignalBotRunner:
                     next_check_in_seconds=next_in,
                     alerts_enabled=target_session.record.alerts_enabled,
                     market_status=self.current_market_status(now_utc),
+                    session_status=self.current_session_status(now_utc),
+                    news_status=self.current_news_status(now_utc),
+                    active_trade=self.active_trade,
+                    live_outcomes=(self.tp1_wins_count, self.tp2_wins_count, self.sl_losses_count),
                 ),
                 chat_id=chat_id,
                 reply_markup=keyboard,
+            )
+            return
+
+        if command in {"/news", "/events"}:
+            stripped = text.strip()
+            if stripped == BTN_NEWS:
+                raw_args = ""
+            else:
+                parts = stripped.split(None, 1)
+                raw_args = parts[1].strip() if len(parts) > 1 else ""
+
+            is_admin = self._is_admin_session(target_session)
+            if raw_args:
+                if not is_admin:
+                    target_session.client.send_message(
+                        "🔒 Only the bot admin can pause or resume news alerts.",
+                        chat_id=chat_id,
+                        reply_markup=keyboard,
+                    )
+                    return
+                arg_parts = raw_args.split(None, 1)
+                first_arg = arg_parts[0].lower()
+                if first_arg in {"off", "clear", "resume", "cancel"}:
+                    self._manual_news_pause_until = None
+                    self._manual_news_reason = ""
+                    self._save_state()
+                    target_session.client.send_message(
+                        "▶️ <b>Manual news pause cleared.</b> Automated alerts resumed.",
+                        chat_id=chat_id,
+                        reply_markup=keyboard,
+                    )
+                    return
+                try:
+                    mins = int(first_arg)
+                    if not (5 <= mins <= 720):
+                        raise ValueError("range")
+                except ValueError:
+                    target_session.client.send_message(
+                        "Usage: <code>/news 60 Powell speech</code> (5–720 minutes) or <code>/news off</code>.",
+                        chat_id=chat_id,
+                        reply_markup=keyboard,
+                    )
+                    return
+                reason = arg_parts[1].strip() if len(arg_parts) > 1 else f"Admin pause ({mins}m)"
+                self._manual_news_pause_until = datetime.now(timezone.utc) + timedelta(minutes=mins)
+                self._manual_news_reason = reason
+                self._save_state()
+
+            n_status = self.current_news_status()
+            s_status = self.current_session_status()
+            reply_markup = self._news_admin_keyboard(n_status) if is_admin else keyboard
+            target_session.client.send_message(
+                format_news_status_message(
+                    news_status=n_status,
+                    session_status=s_status,
+                    active_trade=self.active_trade,
+                    config=self.config,
+                    is_admin=is_admin,
+                ),
+                chat_id=chat_id,
+                reply_markup=reply_markup,
             )
             return
 

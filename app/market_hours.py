@@ -246,3 +246,45 @@ def scheduled_recap_kind(
     ):
         return "weekly"
     return "daily"
+
+
+@dataclass(frozen=True)
+class SessionStatus:
+    """Describes whether the current UTC hour lies inside the active trading session window."""
+
+    in_session: bool
+    label: str
+    next_session_start_utc: datetime | None = None
+
+
+def get_session_status(
+    now_utc: datetime | None = None,
+    start_hour_utc: int = 7,
+    end_hour_utc: int = 20,
+) -> SessionStatus:
+    """Return whether `now_utc` is inside the configured London/NY session window."""
+    utc_now = _ensure_utc(now_utc) if now_utc is not None else datetime.now(timezone.utc)
+    if start_hour_utc == end_hour_utc:
+        return SessionStatus(in_session=True, label="24h All Sessions", next_session_start_utc=None)
+
+    window_str = f"{start_hour_utc:02d}:00–{end_hour_utc:02d}:00 UTC"
+    if start_hour_utc < end_hour_utc:
+        active = start_hour_utc <= utc_now.hour < end_hour_utc
+    else:
+        active = utc_now.hour >= start_hour_utc or utc_now.hour < end_hour_utc
+
+    if active:
+        return SessionStatus(
+            in_session=True,
+            label=f"London/NY Active ({window_str})",
+            next_session_start_utc=None,
+        )
+
+    next_start = utc_now.replace(hour=start_hour_utc, minute=0, second=0, microsecond=0)
+    if next_start <= utc_now:
+        next_start += timedelta(days=1)
+    return SessionStatus(
+        in_session=False,
+        label=f"Outside Active Session ({window_str})",
+        next_session_start_utc=next_start,
+    )

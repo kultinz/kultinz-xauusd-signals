@@ -7,8 +7,10 @@ import html
 
 from app.config import BotConfig
 from app.lot_calculator import LotCalculation
-from app.market_hours import MarketStatus
+from app.market_hours import MarketStatus, SessionStatus
+from app.news_filter import NewsStatus
 from app.signals import PerformanceRecap, RecapWindowStats, SignalResult, StrategyStats
+from app.state_store import ActiveTrade, TradeFollowUpEvent
 
 _ACTION_EMOJI = {
     "BUY": "🟢",
@@ -130,10 +132,15 @@ def format_signal_message(
         ]
     )
 
+    if result.htf_trend and result.htf_trend != "N/A":
+        lines.append(
+            f"<b>1h Higher-Timeframe Trend:</b> <code>{html.escape(result.htf_trend)}</code>"
+        )
+
     if result.confluence_checks:
         lines.append("")
         lines.append("<b>Checks Passed:</b>")
-        for check in result.confluence_checks[:5]:
+        for check in result.confluence_checks[:6]:
             lines.append(f"✓ {html.escape(check)}")
 
     lines.extend(
@@ -199,6 +206,10 @@ def format_status_message(
     next_check_in_seconds: int | None = None,
     alerts_enabled: bool = True,
     market_status: MarketStatus | None = None,
+    session_status: SessionStatus | None = None,
+    news_status: NewsStatus | None = None,
+    active_trade: ActiveTrade | None = None,
+    live_outcomes: tuple[int, int, int] | None = None,
 ) -> str:
     """Format runtime health and latest signal summary for /status."""
     symbol = html.escape(config.symbol)
@@ -249,14 +260,48 @@ def format_status_message(
         "",
         f"<b>Pair / Timeframe:</b> {symbol} ({interval})",
         f"<b>Market Hours:</b> {market_hours_text}",
-        f"<b>Your Push Alerts:</b> {alerts_state}",
-        f"<b>Check Interval:</b> every {config.check_interval_seconds}s",
-        f"<b>Uptime:</b> {_fmt_uptime(started_at, now)}",
-        f"<b>Alerts Sent:</b> {alerts_sent}",
-        f"<b>Last Check:</b> {_fmt_utc(last_checked_at)}",
-        f"<b>Last Signal:</b> {last_summary}",
-        f"<b>Next Scheduled Check:</b> {next_check_text}",
     ]
+    if session_status is not None:
+        if session_status.in_session:
+            lines.append(f"<b>Trading Session:</b> 🟢 {html.escape(session_status.label)}")
+        else:
+            next_sess = (
+                f" (resumes {_fmt_utc(session_status.next_session_start_utc)})"
+                if session_status.next_session_start_utc is not None
+                else ""
+            )
+            lines.append(f"<b>Trading Session:</b> ⏸ {html.escape(session_status.label)}{next_sess}")
+    if news_status is not None:
+        if news_status.is_blackout:
+            until_part = (
+                f" (until {_fmt_utc(news_status.ends_at_utc)})"
+                if news_status.ends_at_utc is not None
+                else ""
+            )
+            lines.append(f"<b>News Filter:</b> ⛔ {html.escape(news_status.reason)}{until_part}")
+        else:
+            lines.append("<b>News Filter:</b> 🟢 Clear")
+    if active_trade is not None and active_trade.status == "OPEN":
+        tp_state = "TP1 hit • SL at BE" if active_trade.tp1_hit else f"TP1 {active_trade.take_profit:.2f}"
+        lines.append(
+            f"<b>Open Trade:</b> {html.escape(active_trade.direction)} @ "
+            f"<code>{active_trade.entry_price:.2f}</code> ({tp_state})"
+        )
+    if live_outcomes is not None and sum(live_outcomes) > 0:
+        tp1_w, tp2_w, sl_l = live_outcomes
+        lines.append(f"<b>Tracked Follow-Ups:</b> {tp1_w} TP1 ({tp2_w} TP2) / {sl_l} SL")
+
+    lines.extend(
+        [
+            f"<b>Your Push Alerts:</b> {alerts_state}",
+            f"<b>Check Interval:</b> every {config.check_interval_seconds}s",
+            f"<b>Uptime:</b> {_fmt_uptime(started_at, now)}",
+            f"<b>Alerts Sent:</b> {alerts_sent}",
+            f"<b>Last Check:</b> {_fmt_utc(last_checked_at)}",
+            f"<b>Last Signal:</b> {last_summary}",
+            f"<b>Next Scheduled Check:</b> {next_check_text}",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -264,6 +309,16 @@ def format_help_message(config: BotConfig) -> str:
     """Format button/command guide and active high-confluence strategy settings."""
     symbol = html.escape(config.symbol)
     interval = html.escape(config.candle_interval)
+    htf_line = (
+        f"• 1h higher-timeframe EMA{config.htf_ema_fast_period}/{config.htf_ema_slow_period} trend confirmation"
+        if config.enable_htf_confirmation
+        else "• 1h trend confirmation: optional (disabled)"
+    )
+    session_line = (
+        f"• Active session filter: {config.session_start_hour_utc:02d}:00–{config.session_end_hour_utc:02d}:00 UTC"
+        if config.enable_session_filter
+        else "• Active session filter: 24h"
+    )
     return "\n".join(
         [
             f"🤖 <b>{symbol} Signal Bot ({interval})</b>",
@@ -273,16 +328,20 @@ def format_help_message(config: BotConfig) -> str:
             "• <b>📈 Win Rate</b> (<code>/winrate</code>) — Recent historical accuracy stats",
             "• <b>📋 Recap</b> (<code>/recap</code>, <code>/daily</code>, <code>/weekly</code>) — Daily & weekly summary",
             "• <b>🧮 Lot Size</b> (<code>/lot 500 1</code>) — Safe position size calculator",
+            "• <b>📰 News Filter</b> (<code>/news</code>) — High-impact USD news & session status",
             "• <b>🔔 Alerts ON/OFF</b> (<code>/mute</code> / <code>/unmute</code>) — Pause or resume alerts",
-            "• <b>⚙️ Bot Status</b> (<code>/status</code>) — Uptime & last check",
+            "• <b>⚙️ Bot Status</b> (<code>/status</code>) — Uptime, open trade & last check",
             "• <b>❓ Help & Guide</b> (<code>/help</code>) — Show this guide",
             "",
-            "<b>Active High-Confluence Strategy:</b>",
+            "<b>Active High-Confluence Strategy & Protections:</b>",
             f"• EMA {config.ema_fast_period}/{config.ema_slow_period}/{config.ema_trend_period} trend stack",
             (
                 f"• ADX({config.adx_period}) ≥ {config.adx_min:g} trend filter + "
                 f"RSI({config.rsi_period}) + MACD({config.macd_fast_period}/{config.macd_slow_period}/{config.macd_signal_period})"
             ),
+            htf_line,
+            session_line,
+            "• Automatic TP1/TP2/Breakeven/SL follow-up alerts saved across restarts",
             f"• Minimum confidence: <code>{config.min_confidence}%</code> for push alerts",
             (
                 f"• Always shows SL ({config.atr_sl_multiplier:g}× ATR + swing), "
@@ -601,4 +660,119 @@ def format_lot_calculation_message(calc: LotCalculation, config: BotConfig) -> s
             "<i>Estimate only — broker contract sizes and spreads may vary / not financial advice.</i>",
         ]
     )
+    return "\n".join(lines)
+
+
+def format_trade_followup_message(event: TradeFollowUpEvent, config: BotConfig) -> str:
+    """Format an automatic TP1, TP2, breakeven, or stop-loss hit follow-up alert."""
+    trade = event.trade
+    symbol = html.escape(trade.symbol)
+    direction = html.escape(trade.direction)
+    sign = "+" if event.pnl_points >= 0 else "-"
+    move_str = f"{sign}${abs(event.pnl_points):.2f}"
+    candle_time_str = _fmt_utc(event.candle_time)
+
+    if event.kind == "TP1_HIT":
+        title = f"✅ <b>TP1 HIT — {direction} {symbol}</b>"
+        action_note = (
+            "💡 <i>Lock in partial profit and move your Stop Loss to Entry "
+            f"(<code>{trade.entry_price:.2f}</code> / breakeven) while aiming for TP2 "
+            f"(<code>{trade.take_profit_2:.2f}</code>).</i>"
+        )
+    elif event.kind == "TP2_HIT":
+        title = f"🎯 <b>TP2 RUNNER HIT — {direction} {symbol}</b>"
+        action_note = "<i>Full target reached — trade tracking closed.</i>"
+    elif event.kind == "BREAKEVEN_HIT":
+        title = f"🛡 <b>BREAKEVEN HIT — {direction} {symbol}</b>"
+        action_note = "<i>Runner stopped safely at Entry after TP1 win — trade tracking closed.</i>"
+    else:
+        title = f"🛑 <b>STOP LOSS HIT — {direction} {symbol}</b>"
+        action_note = "<i>Setup invalidated — trade tracking closed. Wait for the next high-confluence alert.</i>"
+
+    return "\n".join(
+        [
+            title,
+            "",
+            f"• <b>Entry Price:</b> <code>{trade.entry_price:.2f}</code>",
+            f"• <b>Trigger Level:</b> <code>{event.trigger_price:.2f}</code> ({move_str}/oz)",
+            f"• <b>Candle Time:</b> {candle_time_str}",
+            "",
+            action_note,
+            "<i>Alert only — manage your own orders / not financial advice.</i>",
+        ]
+    )
+
+
+def format_news_status_message(
+    news_status: NewsStatus,
+    session_status: SessionStatus | None,
+    active_trade: ActiveTrade | None,
+    config: BotConfig,
+    is_admin: bool = False,
+) -> str:
+    """Format USD news blackout status, session window, open trade, and upcoming events."""
+    symbol = html.escape(config.symbol)
+    lines = [
+        f"📰 <b>{symbol} News &amp; Session Guard</b>",
+        "",
+    ]
+
+    if news_status.is_blackout:
+        until_text = (
+            f" until <b>{_fmt_utc(news_status.ends_at_utc)}</b>"
+            if news_status.ends_at_utc is not None
+            else ""
+        )
+        lines.append(
+            f"<b>News Blackout:</b> ⛔ PAUSED — {html.escape(news_status.reason)}{until_text}"
+        )
+    elif not config.enable_news_filter:
+        lines.append("<b>News Blackout:</b> Disabled (<code>ENABLE_NEWS_FILTER=false</code>)")
+    else:
+        lines.append(
+            f"<b>News Blackout:</b> 🟢 Clear (±{config.news_blackout_before_minutes}m/"
+            f"{config.news_blackout_after_minutes}m around high-impact USD news)"
+        )
+
+    if session_status is None:
+        lines.append("<b>Trading Session:</b> 24h (all sessions enabled)")
+    elif session_status.in_session:
+        lines.append(f"<b>Trading Session:</b> 🟢 {html.escape(session_status.label)}")
+    else:
+        next_sess = (
+            f" (resumes {_fmt_utc(session_status.next_session_start_utc)})"
+            if session_status.next_session_start_utc is not None
+            else ""
+        )
+        lines.append(f"<b>Trading Session:</b> ⏸ {html.escape(session_status.label)}{next_sess}")
+
+    if active_trade is not None and active_trade.status == "OPEN":
+        tp_state = (
+            "TP1 hit — monitoring BE / TP2"
+            if active_trade.tp1_hit
+            else f"monitoring TP1 {active_trade.take_profit:.2f} / SL {active_trade.stop_loss:.2f}"
+        )
+        lines.append(
+            f"<b>Active Tracked Trade:</b> {html.escape(active_trade.direction)} @ "
+            f"<code>{active_trade.entry_price:.2f}</code> ({tp_state})"
+        )
+
+    if news_status.upcoming_events:
+        lines.append("")
+        lines.append("<b>Upcoming High-Impact USD Events:</b>")
+        for ev in news_status.upcoming_events[:5]:
+            lines.append(f"• {_fmt_utc(ev.timestamp_utc)} — {html.escape(ev.title)}")
+    else:
+        lines.append("")
+        lines.append("<i>No high-impact USD events queued in the next 14 days.</i>")
+
+    if is_admin:
+        lines.extend(
+            [
+                "",
+                "<b>Admin Quick Controls:</b>",
+                "• Tap a pause button below for surprise speeches/volatility",
+                "• Or send <code>/news 60 Powell speech</code> • Resume with <code>/news off</code>",
+            ]
+        )
     return "\n".join(lines)

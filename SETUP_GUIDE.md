@@ -93,6 +93,7 @@ The bot asks one question at a time, validates each answer, auto-detects your Ch
    - **📈 Win Rate** — live walk-forward historical accuracy stats
    - **📋 Recap** — daily & weekly performance recap (also sent automatically at session close)
    - **🧮 Lot Size** — beginner position-size calculator with 1-tap balance/risk buttons (or `/lot 500 1`)
+   - **📰 News Filter** — view USD high-impact news, active London/NY session & open trade (Admins can pause/resume news alerts in 1 tap)
    - **🔔 Alerts ON/OFF** — pause or resume automatic push alerts
    - **⚙️ Bot Status** — uptime, last check, and alert status
    - **❓ Help & Guide** — strategy overview and quick tips

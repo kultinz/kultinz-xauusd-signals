@@ -506,6 +506,9 @@ class WebPortalServer:
                     result = portal.runner.last_result
                     stats = portal.runner.last_stats
                     m_status = portal.runner.current_market_status()
+                    s_status = portal.runner.current_session_status()
+                    n_status = portal.runner.current_news_status()
+                    active = portal.runner.active_trade
                     next_open_str = (
                         m_status.next_open_utc.strftime("%Y-%m-%d %H:%M UTC")
                         if m_status.next_open_utc is not None
@@ -520,6 +523,23 @@ class WebPortalServer:
                             "market_open": m_status.is_open,
                             "market_status": m_status.reason,
                             "next_market_open_utc": next_open_str,
+                            "in_trading_session": s_status.in_session if s_status is not None else True,
+                            "trading_session": s_status.label if s_status is not None else "24h All Sessions",
+                            "news_blackout": n_status.is_blackout,
+                            "news_status": n_status.reason,
+                            "active_trade": (
+                                {
+                                    "direction": active.direction,
+                                    "entry_price": active.entry_price,
+                                    "stop_loss": active.stop_loss,
+                                    "take_profit": active.take_profit,
+                                    "take_profit_2": active.take_profit_2,
+                                    "tp1_hit": active.tp1_hit,
+                                    "status": active.status,
+                                }
+                                if active is not None and active.status == "OPEN"
+                                else None
+                            ),
                             "connected_bots_count": portal.runner.active_bot_count(),
                             "connected_bots": portal.runner.list_session_summaries(),
                             "latest_signal": (
